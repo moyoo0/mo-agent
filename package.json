@@ -1,0 +1,35 @@
+{
+  "name": "mo-agent-workspace",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "packageManager": "pnpm@12.26.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/moyoo0/mo-agent.git"
+  },
+  "author": "moyoo0",
+  "license": "MIT",
+  "scripts": {
+    "build": "pnpm -r build",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "typecheck": "pnpm -r typecheck",
+    "depcheck": "depcruise packages --config .dependency-cruiser.cjs",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "pnpm lint && pnpm build && pnpm typecheck && pnpm depcheck && pnpm test",
+    "prepare": "lefthook install || true"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
+    "@types/node": "^24.0.0",
+    "dependency-cruiser": "^18.9.0",
+    "lefthook": "^2.3.2",
+    "tsdown": "^0.23.9",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

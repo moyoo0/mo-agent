@@ -1,0 +1,21 @@
+{
+  "name": "mo-agent",
+  "version": "0.0.1",
+  "description": "Terminal coding agent CLI powered by @mo-agent/core",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "mo-agent": "./dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mo-agent/core": "workspace:*",
+    "commander": "^15.1.0"
+  }
+}

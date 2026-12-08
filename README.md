@@ -1,0 +1,70 @@
+# mo-agent
+
+一个从零开始构建、以“后端级工程规范”为目标的 **CLI Coding Agent**——从手写大模型流式协议起步，逐层叠加工具调用、权限安全门控、上下文工程与现代终端交互体验。
+
+## 系统架构
+
+`mo-agent` 通过强类型事件流 `AsyncGenerator<AgentEvent>` 将核心引擎（`@mo-agent/core`）与终端外壳（`mo-agent` CLI）彻底物理隔离：
+
+```mermaid
+flowchart LR
+  CLI["packages/cli (Ink TUI / Headless / Slash 命令)"]
+  Agent["core/agent (AgentLoop 状态机与事件流)"]
+  Providers["core/providers (SSE 解析 / DeepSeek / OpenAI / Anthropic / Mock)"]
+  Tools["core/tools (read / edit / grep / bash)"]
+  Security["core/security (分级权限与 Approval Gate)"]
+  Context["core/context (Token 预算 / 自动压缩 / Repo Map)"]
+  Session["core/session (JSONL 持久化与 /undo 回滚)"]
+
+  CLI -- "用户输入与审批决策" --> Agent
+  Agent -- "AsyncGenerator<AgentEvent>" --> CLI
+  Agent --> Providers
+  Agent --> Tools
+  Agent --> Security
+  Agent --> Context
+  Agent --> Session
+```
+
+## 演进路线图
+
+| 阶段                        | 核心目标                                                                                                                               | 状态   |
+| :-------------------------- | :------------------------------------------------------------------------------------------------------------------------------------- | :----- |
+| **M0：工程底座**            | pnpm Workspace、严格 TS、Biome、Vitest、dependency-cruiser、Lefthook、CI、核心契约与 `doctor` 命令                                     | 已完成 |
+| **M1：最小闭环引擎**        | 原生 SSE 流式解析、OpenAI 兼容接口（优先 DeepSeek）+ MockProvider、`AgentLoop`、`read`/`edit`/`grep`/`bash`、Headless `-p` 与基础 REPL | 计划中 |
+| **M2：安全与持久化**        | 分级权限审批门控、全链路 `AbortSignal` (`Ctrl+C`)、JSONL 会话持久化 (`--resume`)、文件快照 `/undo`                                     | 计划中 |
+| **M3：现代 TUI 体验**       | Ink 终端 UI、流式 Markdown 与代码高亮、Diff 预览确认弹窗、Slash 命令、`@file` 路径补全                                                 | 计划中 |
+| **M4：Context Engineering** | Token 预算统计、旧工具输出折叠、自动 `/compact` 压缩、`AGENTS.md` + Git 上下文注入、`tree-sitter` Repo Map                             | 计划中 |
+| **M5：生态与作品集收官**    | MCP Client、只读 Research Subagent、Coding Eval 评测报告、`VHS` 高清 Demo GIF、npm 发布                                                | 计划中 |
+
+## 技术栈
+
+- **运行时与包管理**：Node.js 22+ & pnpm Workspace
+- **语言与构建**：TypeScript（严格模式 + `NodeNext`）、`tsdown`
+- **边界校验**：`zod` v4
+- **CLI 交互**：`commander`（M3 引入 `ink`）
+- **自动化工程护栏**：`Biome`（格式化 + Lint）、`dependency-cruiser`（架构依赖边界检查）、`Vitest`、`Lefthook`、GitHub Actions
+
+## 本地开发与校验
+
+```bash
+pnpm install
+pnpm check
+```
+
+检查本地 CLI 环境配置（默认已适配 DeepSeek API）：
+
+```bash
+export DEEPSEEK_API_KEY="sk-your-key"
+node packages/cli/dist/index.js doctor
+```
+
+## 项目文档
+
+- [工程宪法与开发规范 (`AGENTS.md`)](./AGENTS.md)
+- [系统架构设计](./docs/architecture.md)
+- [分阶段路线图 (M0–M5)](./docs/roadmap.md)
+- [ADR 0001：Workspace 拆包与事件流架构决策](./docs/adr/0001-workspace-and-event-stream-architecture.md)
+
+## 开源协议
+
+[MIT](./LICENSE)
