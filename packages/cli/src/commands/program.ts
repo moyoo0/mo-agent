@@ -1,12 +1,28 @@
-import { CORE_VERSION, loadConfig, type MoAgentConfigInput, redactApiKey } from "@mo-agent/core";
+import {
+  AgentSession,
+  CORE_VERSION,
+  createBuiltinToolRegistry,
+  type LLMProvider,
+  loadConfig,
+  type MoAgentConfig,
+  type MoAgentConfigInput,
+  OpenAICompatibleProvider,
+  redactApiKey,
+} from "@mo-agent/core";
 import { Command } from "commander";
+import { startRepl } from "./repl.js";
+import { runAgentTurn } from "./runner.js";
 
 export const CLI_VERSION = "0.0.1";
 
 export interface CliIO {
   readonly stdout?: (line: string) => void;
+  readonly writeRaw?: (chunk: string) => void;
   readonly stderr?: (line: string) => void;
   readonly env?: Record<string, string | undefined>;
+  readonly cwd?: string;
+  readonly createProvider?: (config: MoAgentConfig) => LLMProvider;
+  readonly setExitCode?: (code: number) => void;
 }
 
 interface RootOptions {
@@ -27,13 +43,47 @@ function buildOverrides(opts: RootOptions): Partial<MoAgentConfigInput> {
   return overrides;
 }
 
+function resolveProvider(
+  cfg: MoAgentConfig,
+  io: CliIO,
+  writeErr: (line: string) => void,
+  setExitCode: (code: number) => void,
+): LLMProvider | undefined {
+  if (io.createProvider !== undefined) {
+    return io.createProvider(cfg);
+  }
+  if (cfg.apiKey === undefined) {
+    writeErr(
+      "错误: 缺少 API Key。请设置环境变量 DEEPSEEK_API_KEY 或 MO_AGENT_API_KEY，或运行 `mo-agent doctor` 检查配置。",
+    );
+    setExitCode(1);
+    return undefined;
+  }
+  return new OpenAICompatibleProvider({
+    baseUrl: cfg.baseUrl,
+    apiKey: cfg.apiKey,
+    timeoutMs: cfg.timeoutMs,
+  });
+}
+
 /**
- * 构建 `mo-agent` CLI 命令树，支持注入自定义 IO 与环境变量以便离线单元测试。
+ * 构建 `mo-agent` CLI 命令树，支持注入自定义 IO、环境变量与 Provider 以便离线测试。
  */
 export function createProgram(io: CliIO = {}): Command {
   const writeOut = io.stdout ?? ((line: string) => process.stdout.write(`${line}\n`));
+  const writeRaw =
+    io.writeRaw ??
+    (io.stdout !== undefined
+      ? (chunk: string) => writeOut(chunk)
+      : (chunk: string) => process.stdout.write(chunk));
   const writeErr = io.stderr ?? ((line: string) => process.stderr.write(`${line}\n`));
   const env = io.env ?? process.env;
+  const cwd = io.cwd ?? process.cwd();
+  const setExitCode =
+    io.setExitCode ??
+    ((code: number) => {
+      process.exitCode = code;
+    });
 
   const program = new Command();
   program
@@ -41,7 +91,7 @@ export function createProgram(io: CliIO = {}): Command {
     .description("从零构建、核心引擎与终端解耦的 CLI Coding Agent")
     .version(CLI_VERSION, "-v, --version", "查看 mo-agent CLI 版本")
     .option("-m, --model <model>", "覆盖模型名称（默认: deepseek-chat）")
-    .option("-p, --prompt <text>", "执行单次非交互式指令（将于 M1 阶段接入）")
+    .option("-p, --prompt <text>", "执行单次非交互式指令")
     .option("--base-url <url>", "覆盖 OpenAI 兼容接口地址")
     .option("--json", "输出机器可读的 NDJSON 事件流");
 
@@ -88,16 +138,42 @@ export function createProgram(io: CliIO = {}): Command {
       writeOut(`  API Key   : ${keyStatus}`);
     });
 
-  program.action((opts: RootOptions) => {
+  program.action(async (opts: RootOptions) => {
     const cfg = loadConfig(env, buildOverrides(opts));
-    if (opts.prompt !== undefined) {
-      writeOut(
-        `[M0 脚手架] 已接收模型 ${cfg.model} (${cfg.baseUrl}) 的指令，M1 将接入核心执行循环。`,
-      );
+    const provider = resolveProvider(cfg, io, writeErr, setExitCode);
+    if (provider === undefined) {
       return;
     }
-    writeOut(`mo-agent v${CLI_VERSION}（M0 工程底座已就绪）`);
-    writeOut("运行 `mo-agent doctor` 检查配置，或运行 `mo-agent --help` 查看可用参数。");
+
+    const session = new AgentSession({
+      provider,
+      tools: createBuiltinToolRegistry(),
+      model: cfg.model,
+      cwd,
+      maxTurns: cfg.maxTurns,
+    });
+
+    if (opts.prompt !== undefined) {
+      const result = await runAgentTurn(session, opts.prompt, {
+        json: opts.json === true,
+        writeOut,
+        writeRaw,
+        writeErr,
+      });
+      if (result.hasError) {
+        setExitCode(1);
+      }
+      return;
+    }
+
+    await startRepl({
+      session,
+      model: cfg.model,
+      cwd,
+      writeOut,
+      writeRaw,
+      writeErr,
+    });
   });
 
   return program;

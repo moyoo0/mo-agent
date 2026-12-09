@@ -30,7 +30,7 @@ flowchart LR
 | 阶段                        | 核心目标                                                                                                                               | 状态   |
 | :-------------------------- | :------------------------------------------------------------------------------------------------------------------------------------- | :----- |
 | **M0：工程底座**            | pnpm Workspace、严格 TS、Biome、Vitest、dependency-cruiser、Lefthook、CI、核心契约与 `doctor` 命令                                     | 已完成 |
-| **M1：最小闭环引擎**        | 原生 SSE 流式解析、OpenAI 兼容接口（优先 DeepSeek）+ MockProvider、`AgentLoop`、`read`/`edit`/`grep`/`bash`、Headless `-p` 与基础 REPL | 计划中 |
+| **M1：最小闭环引擎**        | 原生 SSE 流式解析、OpenAI 兼容接口（优先 DeepSeek）+ MockProvider、`AgentLoop`、`read`/`edit`/`grep`/`bash`、Headless `-p` 与基础 REPL | 已完成 |
 | **M2：安全与持久化**        | 分级权限审批门控、全链路 `AbortSignal` (`Ctrl+C`)、JSONL 会话持久化 (`--resume`)、文件快照 `/undo`                                     | 计划中 |
 | **M3：现代 TUI 体验**       | Ink 终端 UI、流式 Markdown 与代码高亮、Diff 预览确认弹窗、Slash 命令、`@file` 路径补全                                                 | 计划中 |
 | **M4：Context Engineering** | Token 预算统计、旧工具输出折叠、自动 `/compact` 压缩、`AGENTS.md` + Git 上下文注入、`tree-sitter` Repo Map                             | 计划中 |
@@ -55,7 +55,20 @@ pnpm check
 
 ```bash
 export DEEPSEEK_API_KEY="sk-your-key"
-node packages/cli/dist/index.js doctor
+mo-agent doctor
+```
+
+运行单次指令或进入交互式 REPL：
+
+```bash
+# 单次非交互式执行
+mo-agent -p "检查当前项目结构并总结"
+
+# 使用 DeepSeek Reasoner 模型并输出 NDJSON 事件流
+mo-agent -m deepseek-reasoner -p "查找 TODO 注释" --json
+
+# 进入交互式多轮终端对话（支持 /help、/clear、/exit）
+mo-agent
 ```
 
 ## 项目文档
