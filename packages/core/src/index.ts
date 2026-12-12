@@ -16,6 +16,11 @@ export type {
   TurnStopReason,
 } from "./agent/events.js";
 export { buildDefaultSystemPrompt } from "./agent/system-prompt.js";
+export {
+  type AnthropicFetchLike,
+  AnthropicProvider,
+  type AnthropicProviderOptions,
+} from "./providers/anthropic.js";
 export { MockProvider, type MockTurnScript } from "./providers/mock.js";
 export {
   type FetchLike,
@@ -32,10 +37,12 @@ export type {
 } from "./providers/provider.js";
 export { parseSseStream, type SseEvent } from "./providers/sse-parser.js";
 export {
+  getDefaultConfigPath,
   loadConfig,
   type MoAgentConfig,
   type MoAgentConfigInput,
   MoAgentConfigSchema,
+  readUserConfigFile,
   redactApiKey,
 } from "./shared/config.js";
 export {

@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { MockProvider } from "@mo-agent/core";
+import { type MoAgentConfigInput, MockProvider } from "@mo-agent/core";
 import { CommanderError } from "commander";
 import { afterEach, describe, expect, it } from "vitest";
 import { CLI_VERSION, createProgram } from "./program.js";
@@ -19,7 +19,12 @@ afterEach(async () => {
 });
 
 function createTestHarness(
-  options: { env?: Record<string, string | undefined>; cwd?: string; provider?: MockProvider } = {},
+  options: {
+    env?: Record<string, string | undefined>;
+    cwd?: string;
+    fileConfig?: Partial<MoAgentConfigInput>;
+    provider?: MockProvider;
+  } = {},
 ) {
   const out: string[] = [];
   const raw: string[] = [];
@@ -32,6 +37,7 @@ function createTestHarness(
     stderr: (line) => err.push(line),
     env: options.env ?? {},
     ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.fileConfig !== undefined ? { fileConfig: options.fileConfig } : {}),
     ...(options.provider !== undefined
       ? { createProvider: () => options.provider as MockProvider }
       : {}),
@@ -60,7 +66,7 @@ describe("mo-agent CLI", () => {
     const text = out.join("\n");
     expect(text).toContain("https://api.deepseek.com/v1");
     expect(text).toContain("deepseek-chat");
-    expect(text).toContain("未配置 — 请设置 DEEPSEEK_API_KEY 或 MO_AGENT_API_KEY");
+    expect(text).toContain("未配置 — 请设置 DEEPSEEK_API_KEY");
   });
 
   it("redacts API key in doctor output and never leaks full secret", async () => {
@@ -71,6 +77,25 @@ describe("mo-agent CLI", () => {
     const text = out.join("\n");
     expect(text).toContain("已配置 (sk-d...9876)");
     expect(text).not.toContain(secret);
+  });
+
+  it("loads injected user fileConfig for anthropic provider and respects CLI overrides", async () => {
+    const { program, out } = createTestHarness({
+      fileConfig: {
+        provider: "anthropic",
+        baseUrl: "https://open.bigmodel.cn/api/anthropic",
+        model: "glm-5",
+        apiKey: "zhipu-secret-key-abcd",
+      },
+    });
+
+    await program.parseAsync(["node", "mo-agent", "-m", "glm-4.7", "doctor"]);
+    const text = out.join("\n");
+    expect(text).toContain("anthropic");
+    expect(text).toContain("https://open.bigmodel.cn/api/anthropic");
+    expect(text).toContain("glm-4.7");
+    expect(text).toContain("已配置 (zhip...abcd)");
+    expect(text).not.toContain("zhipu-secret-key-abcd");
   });
 
   it("prints friendly missing API key error when running -p without credentials", async () => {
