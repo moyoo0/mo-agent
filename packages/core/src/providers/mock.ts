@@ -29,7 +29,11 @@ export class MockProvider implements LLMProvider {
 
     const turnIndex = this.turnCursor;
     this.turnCursor += 1;
-    this.recordedRequests.push(request);
+    // 保存当前轮次的 messages 浅拷贝快照，避免后续轮次追加消息后影响历史请求断言。
+    this.recordedRequests.push({
+      ...request,
+      messages: [...request.messages],
+    });
 
     const script = this.scripts[turnIndex];
     if (script === undefined) {

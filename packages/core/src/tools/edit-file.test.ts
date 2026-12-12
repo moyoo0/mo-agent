@@ -71,4 +71,42 @@ describe("editFileTool", () => {
     const updated = await fs.readFile(filePath, "utf8");
     expect(updated).toBe("baz\nbar\nbaz\n");
   });
+
+  it("blocks symlink escapes and invokes beforeWrite hook", async () => {
+    const cwd = await makeTempDir();
+    const outsideDir = await makeTempDir();
+    const outsideTarget = path.join(outsideDir, "outside.txt");
+    await fs.writeFile(outsideTarget, "original", "utf8");
+    await fs.symlink(outsideTarget, path.join(cwd, "link.txt"));
+
+    const hookedPaths: string[] = [];
+    const symlinkRes = await editFileTool.execute(
+      { path: "link.txt", oldText: "original", newText: "hacked" },
+      {
+        cwd,
+        signal: new AbortController().signal,
+        logger: noopLogger,
+        beforeWrite: async (p) => {
+          hookedPaths.push(p);
+        },
+      },
+    );
+    expect(symlinkRes.ok).toBe(false);
+    expect(hookedPaths).toHaveLength(0);
+    expect(await fs.readFile(outsideTarget, "utf8")).toBe("original");
+
+    const normalRes = await editFileTool.execute(
+      { path: "local.txt", oldText: "", newText: "hello" },
+      {
+        cwd,
+        signal: new AbortController().signal,
+        logger: noopLogger,
+        beforeWrite: async (p) => {
+          hookedPaths.push(p);
+        },
+      },
+    );
+    expect(normalRes.ok).toBe(true);
+    expect(hookedPaths).toHaveLength(1);
+  });
 });

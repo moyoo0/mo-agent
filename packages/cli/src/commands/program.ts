@@ -1,14 +1,22 @@
 import {
+  AgentError,
   AgentSession,
   AnthropicProvider,
+  type ApprovalHandler,
+  type ChatMessage,
+  CheckpointManager,
   CORE_VERSION,
   createBuiltinToolRegistry,
+  generateSessionId,
   getDefaultConfigPath,
+  getDefaultSessionsDir,
+  JsonlSessionStore,
   type LLMProvider,
   loadConfig,
   type MoAgentConfig,
   type MoAgentConfigInput,
   OpenAICompatibleProvider,
+  PermissionManager,
   readUserConfigFile,
   redactApiKey,
 } from "@mo-agent/core";
@@ -26,6 +34,8 @@ export interface CliIO {
   readonly cwd?: string;
   readonly configPath?: string;
   readonly fileConfig?: Partial<MoAgentConfigInput>;
+  readonly sessionsDir?: string;
+  readonly approvalHandler?: ApprovalHandler;
   readonly createProvider?: (config: MoAgentConfig) => LLMProvider;
   readonly setExitCode?: (code: number) => void;
 }
@@ -36,6 +46,9 @@ interface RootOptions {
   readonly prompt?: string;
   readonly baseUrl?: string;
   readonly json?: boolean;
+  readonly yes?: boolean;
+  readonly resume?: string;
+  readonly save?: boolean;
 }
 
 function buildOverrides(opts: RootOptions): Partial<MoAgentConfigInput> {
@@ -83,7 +96,7 @@ function resolveProvider(
 }
 
 /**
- * 构建 `mo-agent` CLI 命令树，支持注入自定义 IO、环境变量、配置文件与 Provider 以便离线测试。
+ * 构建 `mo-agent` CLI 命令树，支持注入自定义 IO、环境变量、会话目录与审批处理器以便离线测试。
  */
 export function createProgram(io: CliIO = {}): Command {
   const writeOut = io.stdout ?? ((line: string) => process.stdout.write(`${line}\n`));
@@ -96,16 +109,22 @@ export function createProgram(io: CliIO = {}): Command {
   const env = io.env ?? process.env;
   const cwd = io.cwd ?? process.cwd();
   const resolvedConfigPath = io.configPath ?? getDefaultConfigPath(env);
+  const resolvedSessionsDir = io.sessionsDir ?? getDefaultSessionsDir(env);
+  const isolatedTestEnv =
+    io.env !== undefined &&
+    io.sessionsDir === undefined &&
+    io.env.MO_AGENT_SESSIONS_DIR === undefined;
+
   const loadFileConfig = (): Partial<MoAgentConfigInput> => {
     if (io.fileConfig !== undefined) {
       return io.fileConfig;
     }
-    // 测试环境下若注入了 mock env 且未显式提供 fileConfig，保持与宿主机配置文件隔离。
     if (io.env !== undefined && io.configPath === undefined) {
       return {};
     }
     return readUserConfigFile(resolvedConfigPath);
   };
+
   const setExitCode =
     io.setExitCode ??
     ((code: number) => {
@@ -121,6 +140,9 @@ export function createProgram(io: CliIO = {}): Command {
     .option("-m, --model <model>", "覆盖模型名称（默认: deepseek-chat）")
     .option("-p, --prompt <text>", "执行单次非交互式指令")
     .option("--base-url <url>", "覆盖模型 API 基础地址")
+    .option("-y, --yes", "自动放行常规写文件/命令操作（高危命令仍拦截）")
+    .option("--resume <sessionId>", "恢复历史会话（支持传 latest 恢复最近一次会话）")
+    .option("--no-save", "本次运行不保存 JSONL 会话记录")
     .option("--json", "输出机器可读的 NDJSON 事件流");
 
   if (io.stdout !== undefined || io.stderr !== undefined) {
@@ -151,6 +173,7 @@ export function createProgram(io: CliIO = {}): Command {
             nodeVersion: process.version,
             configPath: resolvedConfigPath,
             configFileLoaded: hasFileConfig,
+            sessionsDir: resolvedSessionsDir,
             provider: cfg.provider,
             baseUrl: cfg.baseUrl,
             model: cfg.model,
@@ -165,10 +188,37 @@ export function createProgram(io: CliIO = {}): Command {
       writeOut(`  Core 版本 : ${CORE_VERSION}`);
       writeOut(`  Node.js   : ${process.version}`);
       writeOut(`  配置文件  : ${resolvedConfigPath} (${hasFileConfig ? "已加载" : "未配置"})`);
+      writeOut(`  会话目录  : ${resolvedSessionsDir}`);
       writeOut(`  Provider  : ${cfg.provider}`);
       writeOut(`  接口地址  : ${cfg.baseUrl}`);
       writeOut(`  默认模型  : ${cfg.model}`);
       writeOut(`  API Key   : ${keyStatus}`);
+    });
+
+  program
+    .command("sessions")
+    .description("列出本地已保存的历史会话（用于 --resume 恢复）")
+    .action(async () => {
+      const opts = program.opts<RootOptions>();
+      const store = new JsonlSessionStore(resolvedSessionsDir);
+      const list = await store.list(20);
+
+      if (opts.json === true) {
+        writeOut(JSON.stringify(list));
+        return;
+      }
+
+      if (list.length === 0) {
+        writeOut("暂无已保存的会话记录。");
+        return;
+      }
+
+      writeOut("最近会话记录:");
+      for (const item of list) {
+        writeOut(
+          `  ${item.sessionId}  [${item.model}]  ${item.messageCount} 条消息  ${item.updatedAt}  "${item.preview}"`,
+        );
+      }
     });
 
   program.action(async (opts: RootOptions) => {
@@ -178,12 +228,74 @@ export function createProgram(io: CliIO = {}): Command {
       return;
     }
 
+    const store = new JsonlSessionStore(resolvedSessionsDir);
+    const saveEnabled = opts.save !== false && !isolatedTestEnv;
+    let sessionId = generateSessionId();
+    let sessionCreated = false;
+    let initialMessages: readonly ChatMessage[] | undefined;
+
+    if (opts.resume !== undefined) {
+      let targetId = opts.resume;
+      if (targetId === "latest") {
+        const recent = await store.list(1);
+        const latest = recent[0];
+        if (latest === undefined) {
+          writeErr("错误: 未找到可恢复的历史会话。");
+          setExitCode(1);
+          return;
+        }
+        targetId = latest.sessionId;
+      }
+
+      try {
+        const loaded = await store.load(targetId);
+        sessionId = loaded.meta.sessionId;
+        initialMessages = loaded.messages;
+        sessionCreated = true;
+      } catch (error) {
+        const msg =
+          error instanceof AgentError
+            ? error.message
+            : error instanceof Error
+              ? error.message
+              : String(error);
+        writeErr(`错误: ${msg}`);
+        setExitCode(1);
+        return;
+      }
+    }
+
+    const permissionManager = new PermissionManager({
+      mode: opts.yes === true ? "auto" : "default",
+    });
+    const checkpointManager = new CheckpointManager();
+
+    const onMessage = saveEnabled
+      ? async (msg: ChatMessage) => {
+          if (!sessionCreated) {
+            await store.create({
+              sessionId,
+              cwd,
+              model: cfg.model,
+              provider: cfg.provider,
+            });
+            sessionCreated = true;
+          }
+          await store.appendMessage(sessionId, msg);
+        }
+      : undefined;
+
     const session = new AgentSession({
       provider,
       tools: createBuiltinToolRegistry(),
       model: cfg.model,
       cwd,
       maxTurns: cfg.maxTurns,
+      permissionManager,
+      checkpointManager,
+      ...(initialMessages !== undefined ? { initialMessages } : {}),
+      ...(onMessage !== undefined ? { onMessage } : {}),
+      ...(io.approvalHandler !== undefined ? { approvalHandler: io.approvalHandler } : {}),
     });
 
     if (opts.prompt !== undefined) {
@@ -192,6 +304,7 @@ export function createProgram(io: CliIO = {}): Command {
         writeOut,
         writeRaw,
         writeErr,
+        ...(io.approvalHandler !== undefined ? { approvalHandler: io.approvalHandler } : {}),
       });
       if (result.hasError) {
         setExitCode(1);
@@ -201,8 +314,20 @@ export function createProgram(io: CliIO = {}): Command {
 
     await startRepl({
       session,
+      sessionId,
       model: cfg.model,
       cwd,
+      checkpointManager,
+      ...(initialMessages !== undefined ? { resumedMessageCount: initialMessages.length } : {}),
+      ...(saveEnabled
+        ? {
+            onClear: async () => {
+              if (sessionCreated) {
+                await store.appendClear(sessionId);
+              }
+            },
+          }
+        : {}),
       writeOut,
       writeRaw,
       writeErr,

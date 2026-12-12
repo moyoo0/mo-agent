@@ -1,7 +1,7 @@
 import type { AgentError, ToolExecutionResult } from "../shared/errors.js";
-import type { TokenUsage } from "../shared/types.js";
+import type { ApprovalDecision, TokenUsage } from "../shared/types.js";
 
-export type ApprovalDecision = "allow_once" | "allow_session" | "deny";
+export type { ApprovalDecision };
 
 export type TurnStopReason = "end_turn" | "tool_use" | "max_turns" | "aborted";
 

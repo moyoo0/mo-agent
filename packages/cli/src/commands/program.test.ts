@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { type MoAgentConfigInput, MockProvider } from "@mo-agent/core";
+import { type ApprovalHandler, type MoAgentConfigInput, MockProvider } from "@mo-agent/core";
 import { CommanderError } from "commander";
 import { afterEach, describe, expect, it } from "vitest";
 import { CLI_VERSION, createProgram } from "./program.js";
@@ -23,6 +23,8 @@ function createTestHarness(
     env?: Record<string, string | undefined>;
     cwd?: string;
     fileConfig?: Partial<MoAgentConfigInput>;
+    sessionsDir?: string;
+    approvalHandler?: ApprovalHandler;
     provider?: MockProvider;
   } = {},
 ) {
@@ -38,6 +40,8 @@ function createTestHarness(
     env: options.env ?? {},
     ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
     ...(options.fileConfig !== undefined ? { fileConfig: options.fileConfig } : {}),
+    ...(options.sessionsDir !== undefined ? { sessionsDir: options.sessionsDir } : {}),
+    ...(options.approvalHandler !== undefined ? { approvalHandler: options.approvalHandler } : {}),
     ...(options.provider !== undefined
       ? { createProvider: () => options.provider as MockProvider }
       : {}),
@@ -106,7 +110,7 @@ describe("mo-agent CLI", () => {
     expect(err.join("\n")).toContain("缺少 API Key");
   });
 
-  it("runs -p in human text mode with MockProvider and executes tools", async () => {
+  it("runs -p in human text mode with MockProvider and auto-runs read tools", async () => {
     const cwd = await makeTempDir();
     await fs.writeFile(path.join(cwd, "README.txt"), "hello-m1\n", "utf8");
 
@@ -135,6 +139,104 @@ describe("mo-agent CLI", () => {
     expect(raw.join("")).toContain("文件内容是 hello-m1。");
     expect(err.join("\n")).toContain("工具调用: read_file");
     expect(err.join("\n")).toContain("[Token 用量] 输入 12 / 输出 6");
+  });
+
+  it("blocks unapproved edit_file in -p mode and allows it when --yes is passed", async () => {
+    const cwd = await makeTempDir();
+    const targetFile = path.join(cwd, "target.txt");
+    await fs.writeFile(targetFile, "before", "utf8");
+
+    const deniedProvider = new MockProvider([
+      [
+        {
+          type: "tool_call_delta",
+          index: 0,
+          id: "c1",
+          name: "edit_file",
+          argumentsDelta: '{"path":"target.txt","oldText":"before","newText":"after"}',
+        },
+        { type: "done", finishReason: "tool_calls" },
+      ],
+      [
+        { type: "text_delta", delta: "未获授权" },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+
+    const deniedRun = createTestHarness({ cwd, provider: deniedProvider });
+    await deniedRun.program.parseAsync(["node", "mo-agent", "-p", "修改 target.txt"]);
+    expect(await fs.readFile(targetFile, "utf8")).toBe("before");
+    expect(deniedRun.err.join("\n")).toContain("需要审批");
+
+    const allowedProvider = new MockProvider([
+      [
+        {
+          type: "tool_call_delta",
+          index: 0,
+          id: "c2",
+          name: "edit_file",
+          argumentsDelta: '{"path":"target.txt","oldText":"before","newText":"after"}',
+        },
+        { type: "done", finishReason: "tool_calls" },
+      ],
+      [
+        { type: "text_delta", delta: "已修改" },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+
+    const allowedRun = createTestHarness({ cwd, provider: allowedProvider });
+    await allowedRun.program.parseAsync(["node", "mo-agent", "--yes", "-p", "修改 target.txt"]);
+    expect(await fs.readFile(targetFile, "utf8")).toBe("after");
+  });
+
+  it("persists JSONL sessions, lists them, and restores history via --resume latest", async () => {
+    const cwd = await makeTempDir();
+    const sessionsDir = await makeTempDir();
+
+    const firstProvider = new MockProvider([
+      [
+        { type: "text_delta", delta: "你好，我是首轮回复。" },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+
+    const first = createTestHarness({ cwd, sessionsDir, provider: firstProvider });
+    await first.program.parseAsync(["node", "mo-agent", "-p", "记住暗号 42"]);
+
+    const listCmd = createTestHarness({ cwd, sessionsDir });
+    await listCmd.program.parseAsync(["node", "mo-agent", "sessions", "--json"]);
+    const sessions = JSON.parse(listCmd.out.join("\n")) as Array<{
+      sessionId: string;
+      preview: string;
+      messageCount: number;
+    }>;
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]?.preview).toContain("记住暗号 42");
+    expect(sessions[0]?.messageCount).toBe(2);
+
+    const secondProvider = new MockProvider([
+      [
+        { type: "text_delta", delta: "暗号是 42。" },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+
+    const resumed = createTestHarness({ cwd, sessionsDir, provider: secondProvider });
+    await resumed.program.parseAsync([
+      "node",
+      "mo-agent",
+      "--resume",
+      "latest",
+      "-p",
+      "暗号是什么",
+    ]);
+
+    const sentMessages = secondProvider.recordedRequests[0]?.messages ?? [];
+    expect(sentMessages.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+    expect(sentMessages[0]?.content).toBe("记住暗号 42");
+    expect(sentMessages[1]?.content).toBe("你好，我是首轮回复。");
+    expect(sentMessages[2]?.content).toBe("暗号是什么");
   });
 
   it("emits valid NDJSON events in -p --json mode", async () => {

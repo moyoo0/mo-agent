@@ -1,14 +1,16 @@
 import { z } from "zod";
 import { AgentError, type ToolExecutionResult } from "../shared/errors.js";
 import type { Logger } from "../shared/logger.js";
-import type { ToolSchemaDefinition } from "../shared/types.js";
+import type { PermissionLevel, ToolSchemaDefinition } from "../shared/types.js";
 
-export type PermissionLevel = "read" | "write" | "exec";
+export type { PermissionLevel };
 
 export interface ToolContext {
   readonly cwd: string;
   readonly signal: AbortSignal;
   readonly logger: Logger;
+  /** 写操作前由引擎注入的快照钩子，用于在修改或创建目标文件前保留原始状态。 */
+  readonly beforeWrite?: (absolutePath: string) => Promise<void>;
 }
 
 /** 单个 Agent 工具的元数据、参数 Schema 与执行契约。 */

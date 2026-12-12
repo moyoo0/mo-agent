@@ -1,12 +1,13 @@
 import fs from "node:fs/promises";
 import { z } from "zod";
 import { AgentError } from "../shared/errors.js";
-import { resolveSafePath, truncateOutput } from "./path-utils.js";
+import { resolveSafePathReal, truncateOutput } from "./path-utils.js";
 import type { Tool } from "./tool.js";
 
 const DEFAULT_LINE_LIMIT = 200;
 const MAX_LINE_LIMIT = 500;
 const MAX_OUTPUT_CHARS = 20_000;
+const MAX_FILE_BYTES = 5 * 1024 * 1024;
 
 export const ReadFileInputSchema = z.object({
   path: z.string().min(1).describe("相对于工作目录的文件路径"),
@@ -30,7 +31,7 @@ export const readFileTool: Tool<typeof ReadFileInputSchema> = {
       throw new AgentError("ABORTED", "read_file execution aborted");
     }
 
-    const resolved = resolveSafePath(ctx.cwd, input.path);
+    const resolved = await resolveSafePathReal(ctx.cwd, input.path);
     if (!resolved.ok) {
       return {
         ok: false,
@@ -55,6 +56,14 @@ export const readFileTool: Tool<typeof ReadFileInputSchema> = {
         ok: false,
         error: `目标路径是目录而非文件: ${input.path}`,
         hint: "请指定具体文件路径，或使用 grep 搜索目录内容。",
+      };
+    }
+
+    if (stats.size > MAX_FILE_BYTES) {
+      return {
+        ok: false,
+        error: `文件过大 (${stats.size} 字节，超过 ${MAX_FILE_BYTES} 字节上限): ${input.path}`,
+        hint: "请使用 grep 检索目标片段，或通过 bash 使用 sed/head 读取局部行。",
       };
     }
 

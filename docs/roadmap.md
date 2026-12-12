@@ -19,7 +19,7 @@
   - Headless 模式（`-p` / `--json`）与极简终端 REPL
 - **验收标准（DoD）**：基于 `MockProvider` 离线跑通多轮工具调用集成测试；使用 DeepSeek API 完成真实代码修改冒烟验证。
 
-## M2：安全门控、中断取消与会话持久化
+## M2：安全门控、中断取消与会话持久化（已完成）
 
 - **交付物**：
   - 分级权限策略与交互式 `ApprovalGate`（`allow_once` / `allow_session` / `deny`）

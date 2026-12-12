@@ -1,8 +1,16 @@
 import type { ChatMessage, LLMProvider, ToolCall } from "../providers/provider.js";
+import {
+  type ApprovalHandler,
+  type ApprovalRequest,
+  detectDangerousCommand,
+  formatApprovalSummary,
+  type PermissionManager,
+} from "../security/policy.js";
+import type { CheckpointManager } from "../session/checkpoint.js";
 import { AgentError, type ToolExecutionResult } from "../shared/errors.js";
 import { type Logger, noopLogger } from "../shared/logger.js";
 import type { TokenUsage } from "../shared/types.js";
-import type { ToolRegistry } from "../tools/tool.js";
+import type { Tool, ToolContext, ToolRegistry } from "../tools/tool.js";
 import type { AgentEvent, TurnStopReason } from "./events.js";
 import { buildDefaultSystemPrompt } from "./system-prompt.js";
 
@@ -15,10 +23,15 @@ export interface AgentSessionOptions {
   readonly maxTurns?: number;
   readonly logger?: Logger;
   readonly initialMessages?: readonly ChatMessage[];
+  readonly permissionManager?: PermissionManager;
+  readonly approvalHandler?: ApprovalHandler;
+  readonly checkpointManager?: CheckpointManager;
+  readonly onMessage?: (message: ChatMessage) => Promise<void> | void;
 }
 
 export interface AgentRunOptions {
   readonly signal?: AbortSignal;
+  readonly approvalHandler?: ApprovalHandler;
 }
 
 interface ToolCallDraft {
@@ -72,6 +85,63 @@ function parseToolArguments(
   return { ok: true, args: parsed as Record<string, unknown> };
 }
 
+function buildApprovalRequest(
+  callId: string,
+  tool: Tool,
+  input: Record<string, unknown>,
+  validatedData: unknown,
+): ApprovalRequest {
+  const command =
+    tool.name === "bash" &&
+    typeof validatedData === "object" &&
+    validatedData !== null &&
+    "command" in validatedData &&
+    typeof validatedData.command === "string"
+      ? validatedData.command
+      : undefined;
+
+  const riskWarning = command !== undefined ? detectDangerousCommand(command) : undefined;
+  const req: {
+    callId: string;
+    toolName: string;
+    permissionLevel: Tool["permissionLevel"];
+    input: Record<string, unknown>;
+    summary: string;
+    riskWarning?: string;
+  } = {
+    callId,
+    toolName: tool.name,
+    permissionLevel: tool.permissionLevel,
+    input,
+    summary: formatApprovalSummary(tool.name, tool.permissionLevel, input, riskWarning),
+  };
+  if (riskWarning !== undefined) {
+    req.riskWarning = riskWarning;
+  }
+  return req;
+}
+
+function makeTurnEndEvent(
+  turn: number,
+  stopReason: TurnStopReason,
+  usage: TokenUsage | undefined,
+): AgentEvent {
+  const evt: {
+    type: "turn_end";
+    turn: number;
+    stopReason: TurnStopReason;
+    usage?: TokenUsage;
+  } = {
+    type: "turn_end",
+    turn,
+    stopReason,
+  };
+  if (usage !== undefined) {
+    evt.usage = usage;
+  }
+  return evt;
+}
+
 /**
  * 维护单次会话的多轮对话历史并驱动 `Think -> Tool Call -> Observe` 核心循环。
  * 对外仅通过 `AsyncGenerator<AgentEvent>` 暴露状态变更，与任何终端 UI 实现完全解耦。
@@ -84,6 +154,10 @@ export class AgentSession {
   private readonly systemPrompt: string;
   private readonly maxTurns: number;
   private readonly logger: Logger;
+  private readonly permissionManager: PermissionManager | undefined;
+  private readonly approvalHandler: ApprovalHandler | undefined;
+  private readonly checkpointManager: CheckpointManager | undefined;
+  private readonly onMessage: ((message: ChatMessage) => Promise<void> | void) | undefined;
   private messages: ChatMessage[];
 
   constructor(options: AgentSessionOptions) {
@@ -94,6 +168,10 @@ export class AgentSession {
     this.systemPrompt = options.systemPrompt ?? buildDefaultSystemPrompt(options.cwd);
     this.maxTurns = options.maxTurns ?? 20;
     this.logger = options.logger ?? noopLogger;
+    this.permissionManager = options.permissionManager;
+    this.approvalHandler = options.approvalHandler;
+    this.checkpointManager = options.checkpointManager;
+    this.onMessage = options.onMessage;
     this.messages = options.initialMessages !== undefined ? [...options.initialMessages] : [];
   }
 
@@ -105,35 +183,28 @@ export class AgentSession {
     this.messages = [];
   }
 
-  private emitTurnEnd(
-    turn: number,
-    stopReason: TurnStopReason,
-    usage: TokenUsage | undefined,
-  ): AgentEvent {
-    const evt: {
-      type: "turn_end";
-      turn: number;
-      stopReason: TurnStopReason;
-      usage?: TokenUsage;
-    } = {
-      type: "turn_end",
-      turn,
-      stopReason,
-    };
-    if (usage !== undefined) {
-      evt.usage = usage;
-    }
-    return evt;
+  private async appendMessage(msg: ChatMessage): Promise<void> {
+    this.messages.push(msg);
+    await this.onMessage?.(msg);
   }
 
-  private async executeSingleToolCall(
-    call: ToolCall,
-    signal: AbortSignal,
-  ): Promise<{ readonly input: Record<string, unknown>; readonly result: ToolExecutionResult }> {
+  private prepareToolCall(call: ToolCall):
+    | {
+        readonly ok: true;
+        readonly tool: Tool;
+        readonly previewInput: Record<string, unknown>;
+        readonly validatedData: unknown;
+      }
+    | {
+        readonly ok: false;
+        readonly previewInput: Record<string, unknown>;
+        readonly result: ToolExecutionResult;
+      } {
     const parsedArgs = parseToolArguments(call.argumentsJson);
     if (!parsedArgs.ok) {
       return {
-        input: { _rawArguments: call.argumentsJson },
+        ok: false,
+        previewInput: { _rawArguments: call.argumentsJson },
         result: {
           ok: false,
           error: parsedArgs.error,
@@ -145,7 +216,8 @@ export class AgentSession {
     const tool = this.tools.get(call.name);
     if (tool === undefined) {
       return {
-        input: parsedArgs.args,
+        ok: false,
+        previewInput: parsedArgs.args,
         result: {
           ok: false,
           error: `未找到名为 "${call.name}" 的工具`,
@@ -160,7 +232,8 @@ export class AgentSession {
     const validated = tool.inputSchema.safeParse(parsedArgs.args);
     if (!validated.success) {
       return {
-        input: parsedArgs.args,
+        ok: false,
+        previewInput: parsedArgs.args,
         result: {
           ok: false,
           error: `工具 "${call.name}" 参数校验失败: ${validated.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ")}`,
@@ -169,12 +242,30 @@ export class AgentSession {
       };
     }
 
-    const result = await tool.execute(validated.data, {
+    return {
+      ok: true,
+      tool,
+      previewInput: parsedArgs.args,
+      validatedData: validated.data,
+    };
+  }
+
+  private buildToolContext(signal: AbortSignal): ToolContext {
+    const ctx: {
+      cwd: string;
+      signal: AbortSignal;
+      logger: Logger;
+      beforeWrite?: (absolutePath: string) => Promise<void>;
+    } = {
       cwd: this.cwd,
       signal,
       logger: this.logger,
-    });
-    return { input: parsedArgs.args, result };
+    };
+    const ckpt = this.checkpointManager;
+    if (ckpt !== undefined) {
+      ctx.beforeWrite = (absPath) => ckpt.captureFile(absPath);
+    }
+    return ctx;
   }
 
   async *run(userInput: string, options: AgentRunOptions = {}): AsyncGenerator<AgentEvent> {
@@ -182,18 +273,19 @@ export class AgentSession {
     const toolSchemas = this.tools.toSchemaDefinitions();
 
     if (signal.aborted) {
-      yield this.emitTurnEnd(0, "aborted", undefined);
+      yield makeTurnEndEvent(0, "aborted", undefined);
       return;
     }
 
-    this.messages.push({ role: "user", content: userInput });
+    this.checkpointManager?.beginTurn(userInput);
+    await this.appendMessage({ role: "user", content: userInput });
 
     let currentTurn = 0;
     try {
       for (let turn = 1; turn <= this.maxTurns; turn += 1) {
         currentTurn = turn;
         if (signal.aborted) {
-          yield this.emitTurnEnd(turn, "aborted", undefined);
+          yield makeTurnEndEvent(turn, "aborted", undefined);
           return;
         }
 
@@ -256,41 +348,95 @@ export class AgentSession {
         if (toolCalls.length > 0) {
           assistantMessage.toolCalls = toolCalls;
         }
-        this.messages.push(assistantMessage);
+        await this.appendMessage(assistantMessage);
 
         if (toolCalls.length === 0) {
-          yield this.emitTurnEnd(turn, "end_turn", turnUsage);
+          yield makeTurnEndEvent(turn, "end_turn", turnUsage);
           return;
         }
 
         for (const call of toolCalls) {
           if (signal.aborted) {
-            yield this.emitTurnEnd(turn, "aborted", turnUsage);
+            yield makeTurnEndEvent(turn, "aborted", turnUsage);
             return;
           }
 
           const startedAt = Date.now();
-          const parsedPreview = parseToolArguments(call.argumentsJson);
+          const prepared = this.prepareToolCall(call);
           yield {
             type: "tool_call_start",
             callId: call.id,
             toolName: call.name,
-            input: parsedPreview.ok ? parsedPreview.args : { _rawArguments: call.argumentsJson },
+            input: prepared.previewInput,
           };
 
           let result: ToolExecutionResult;
-          try {
-            const executed = await this.executeSingleToolCall(call, signal);
-            result = executed.result;
-          } catch (error) {
-            if (error instanceof AgentError && error.code === "ABORTED") {
-              throw error;
+          if (!prepared.ok) {
+            result = prepared.result;
+          } else {
+            let deniedResult: ToolExecutionResult | undefined;
+
+            if (this.permissionManager !== undefined) {
+              const req = buildApprovalRequest(
+                call.id,
+                prepared.tool,
+                prepared.previewInput,
+                prepared.validatedData,
+              );
+              if (this.permissionManager.evaluate(req) === "ask") {
+                yield {
+                  type: "tool_approval_required",
+                  callId: call.id,
+                  toolName: call.name,
+                  summary: req.summary,
+                };
+                const handler = options.approvalHandler ?? this.approvalHandler;
+                if (handler === undefined) {
+                  deniedResult = {
+                    ok: false,
+                    error: "当前为非交互模式且未授权写/执行操作",
+                    hint: "请确认安全后使用 --yes 参数运行，或改用交互式 REPL 审批。",
+                  };
+                } else {
+                  const decision = await handler(req, signal);
+                  if (signal.aborted) {
+                    throw new AgentError("ABORTED", "审批过程已取消");
+                  }
+                  this.permissionManager.recordDecision(
+                    prepared.tool.name,
+                    decision,
+                    req.riskWarning !== undefined,
+                  );
+                  if (decision === "deny") {
+                    deniedResult = {
+                      ok: false,
+                      error: "用户拒绝了本次工具调用",
+                      hint: "请尊重用户决定，不要强行重试该敏感操作，可说明原因或询问替代方案。",
+                    };
+                  }
+                }
+              }
             }
-            result = {
-              ok: false,
-              error: `工具 "${call.name}" 发生未捕获异常: ${error instanceof Error ? error.message : String(error)}`,
-              hint: "请检查参数或换一种方式完成该操作。",
-            };
+
+            if (deniedResult !== undefined) {
+              result = deniedResult;
+            } else {
+              try {
+                result = await prepared.tool.execute(
+                  prepared.validatedData,
+                  this.buildToolContext(signal),
+                );
+              } catch (error) {
+                if (error instanceof AgentError && error.code === "ABORTED") {
+                  throw error;
+                }
+                result = {
+                  ok: false,
+                  error: `工具 "${call.name}" 发生未捕获异常: ${error instanceof Error ? error.message : String(error)}`,
+                  hint: "请检查参数或换一种方式完成该操作。",
+                };
+              }
+            }
           }
 
           const durationMs = Date.now() - startedAt;
@@ -302,7 +448,7 @@ export class AgentSession {
             durationMs,
           };
 
-          this.messages.push({
+          await this.appendMessage({
             role: "tool",
             toolCallId: call.id,
             toolName: call.name,
@@ -310,13 +456,13 @@ export class AgentSession {
           });
         }
 
-        yield this.emitTurnEnd(turn, "tool_use", turnUsage);
+        yield makeTurnEndEvent(turn, "tool_use", turnUsage);
       }
 
-      yield this.emitTurnEnd(this.maxTurns, "max_turns", undefined);
+      yield makeTurnEndEvent(this.maxTurns, "max_turns", undefined);
     } catch (error) {
       if (error instanceof AgentError && error.code === "ABORTED") {
-        yield this.emitTurnEnd(currentTurn, "aborted", undefined);
+        yield makeTurnEndEvent(currentTurn, "aborted", undefined);
         return;
       }
       const wrapped =
@@ -327,6 +473,8 @@ export class AgentSession {
             });
       this.logger.error("AgentSession 执行失败", { code: wrapped.code, message: wrapped.message });
       yield { type: "error", error: wrapped };
+    } finally {
+      this.checkpointManager?.commitTurn();
     }
   }
 }

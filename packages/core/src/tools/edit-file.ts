@@ -1,9 +1,22 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { AgentError } from "../shared/errors.js";
-import { resolveSafePath } from "./path-utils.js";
+import { resolveSafePathReal } from "./path-utils.js";
 import type { Tool } from "./tool.js";
+
+async function writeFileAtomic(targetPath: string, content: string): Promise<void> {
+  const dir = path.dirname(targetPath);
+  const tmpPath = path.join(dir, `.${path.basename(targetPath)}.${randomUUID()}.mo-tmp`);
+  await fs.writeFile(tmpPath, content, "utf8");
+  try {
+    await fs.rename(tmpPath, targetPath);
+  } catch (error) {
+    await fs.unlink(tmpPath).catch(() => {});
+    throw error;
+  }
+}
 
 export const EditFileInputSchema = z.object({
   path: z.string().min(1).describe("相对于工作目录的文件路径"),
@@ -24,7 +37,7 @@ export const editFileTool: Tool<typeof EditFileInputSchema> = {
       throw new AgentError("ABORTED", "edit_file execution aborted");
     }
 
-    const resolved = resolveSafePath(ctx.cwd, input.path);
+    const resolved = await resolveSafePathReal(ctx.cwd, input.path);
     if (!resolved.ok) {
       return {
         ok: false,
@@ -56,7 +69,8 @@ export const editFileTool: Tool<typeof EditFileInputSchema> = {
         };
       }
       await fs.mkdir(path.dirname(resolved.absolutePath), { recursive: true });
-      await fs.writeFile(resolved.absolutePath, input.newText, "utf8");
+      await ctx.beforeWrite?.(resolved.absolutePath);
+      await writeFileAtomic(resolved.absolutePath, input.newText);
       return {
         ok: true,
         output: `已创建新文件: ${input.path}（${input.newText.length} 字符）`,
@@ -105,7 +119,8 @@ export const editFileTool: Tool<typeof EditFileInputSchema> = {
         : `${parts[0] ?? ""}${normalizedNew}${parts.slice(1).join(normalizedOld)}`;
 
     const finalContent = usesCrlf ? replacedNormalized.replace(/\n/g, "\r\n") : replacedNormalized;
-    await fs.writeFile(resolved.absolutePath, finalContent, "utf8");
+    await ctx.beforeWrite?.(resolved.absolutePath);
+    await writeFileAtomic(resolved.absolutePath, finalContent);
 
     const countApplied = input.replaceAll === true ? matchCount : 1;
     return {

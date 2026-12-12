@@ -3,6 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { MockProvider } from "../providers/mock.js";
+import type { ChatMessage } from "../providers/provider.js";
+import { PermissionManager } from "../security/policy.js";
+import { CheckpointManager } from "../session/checkpoint.js";
 import { createBuiltinToolRegistry } from "../tools/builtin.js";
 import { AgentSession } from "./agent-loop.js";
 import type { AgentEvent } from "./events.js";
@@ -202,5 +205,138 @@ describe("AgentSession", () => {
       session.run("取消测试", { signal: abortController.signal }),
     );
     expect(abortedEvents.at(-1)).toMatchObject({ type: "turn_end", stopReason: "aborted" });
+  });
+
+  it("enforces approval gate, caches allow_session, and re-prompts on dangerous commands", async () => {
+    const cwd = await makeTempDir();
+    await fs.writeFile(path.join(cwd, "note.txt"), "keep", "utf8");
+
+    const approvalCalls: string[] = [];
+    const provider = new MockProvider([
+      // Turn 1: 尝试写文件，被拒绝
+      [
+        {
+          type: "tool_call_delta",
+          index: 0,
+          id: "c1",
+          name: "edit_file",
+          argumentsDelta: '{"path":"note.txt","oldText":"keep","newText":"changed"}',
+        },
+        { type: "done", finishReason: "tool_calls" },
+      ],
+      // Turn 2: 执行普通命令，审批返回 allow_session
+      [
+        {
+          type: "tool_call_delta",
+          index: 0,
+          id: "c2",
+          name: "bash",
+          argumentsDelta: '{"command":"echo safe-ok"}',
+        },
+        { type: "done", finishReason: "tool_calls" },
+      ],
+      // Turn 3: 再次执行普通命令，应命中 allow_session 自动放行；同轮高危命令必须重新审批
+      [
+        {
+          type: "tool_call_delta",
+          index: 0,
+          id: "c3",
+          name: "bash",
+          argumentsDelta: '{"command":"echo cached-ok"}',
+        },
+        {
+          type: "tool_call_delta",
+          index: 1,
+          id: "c4",
+          name: "bash",
+          argumentsDelta: '{"command":"rm -rf /"}',
+        },
+        { type: "done", finishReason: "tool_calls" },
+      ],
+      [
+        { type: "text_delta", delta: "完成安全测试" },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+
+    const recordedMessages: ChatMessage[] = [];
+    const session = new AgentSession({
+      provider,
+      tools: createBuiltinToolRegistry(),
+      model: "deepseek-chat",
+      cwd,
+      permissionManager: new PermissionManager({ mode: "default" }),
+      onMessage: (m) => {
+        recordedMessages.push(m);
+      },
+      approvalHandler: async (req) => {
+        approvalCalls.push(`${req.toolName}:${req.riskWarning ? "risky" : "normal"}`);
+        if (req.toolName === "edit_file") {
+          return "deny";
+        }
+        if (req.riskWarning !== undefined) {
+          return "deny";
+        }
+        return "allow_session";
+      },
+    });
+
+    const events = await collectEvents(session.run("测试权限拦截"));
+    expect(await fs.readFile(path.join(cwd, "note.txt"), "utf8")).toBe("keep");
+    expect(approvalCalls).toEqual(["edit_file:normal", "bash:normal", "bash:risky"]);
+
+    const approvalEvents = events.filter((e) => e.type === "tool_approval_required");
+    expect(approvalEvents).toHaveLength(3);
+    expect(recordedMessages.length).toBeGreaterThanOrEqual(7);
+  });
+
+  it("captures pre-write checkpoints and reverts modifications and created files on undo", async () => {
+    const cwd = await makeTempDir();
+    const targetFile = path.join(cwd, "app.ts");
+    const newFile = path.join(cwd, "extra.ts");
+    await fs.writeFile(targetFile, "const v = 1;\n", "utf8");
+
+    const provider = new MockProvider([
+      [
+        {
+          type: "tool_call_delta",
+          index: 0,
+          id: "c1",
+          name: "edit_file",
+          argumentsDelta: '{"path":"app.ts","oldText":"const v = 1;","newText":"const v = 2;"}',
+        },
+        {
+          type: "tool_call_delta",
+          index: 1,
+          id: "c2",
+          name: "edit_file",
+          argumentsDelta: '{"path":"extra.ts","oldText":"","newText":"export const extra = true;"}',
+        },
+        { type: "done", finishReason: "tool_calls" },
+      ],
+      [
+        { type: "text_delta", delta: "已修改并新建文件" },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+
+    const ckpt = new CheckpointManager();
+    const session = new AgentSession({
+      provider,
+      tools: createBuiltinToolRegistry(),
+      model: "deepseek-chat",
+      cwd,
+      checkpointManager: ckpt,
+    });
+
+    await collectEvents(session.run("修改 app.ts 并创建 extra.ts"));
+    expect(await fs.readFile(targetFile, "utf8")).toBe("const v = 2;\n");
+    expect(await fs.readFile(newFile, "utf8")).toBe("export const extra = true;");
+    expect(ckpt.getUndoDepth()).toBe(1);
+
+    const undoResult = await ckpt.undo();
+    expect(undoResult.ok).toBe(true);
+    expect(await fs.readFile(targetFile, "utf8")).toBe("const v = 1;\n");
+    await expect(fs.stat(newFile)).rejects.toThrow();
   });
 });
