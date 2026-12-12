@@ -9,7 +9,7 @@
   - CLI 骨架与 `mo-agent doctor`、`--version`
 - **验收标准（DoD）**：`pnpm check` 5 项全绿无警告；`node packages/cli/dist/index.js doctor` 正常输出。
 
-## M1：最小闭环引擎（Headless + 基础 REPL）
+## M1：最小闭环引擎（已完成）
 
 - **交付物**：
   - 原生 `fetch` SSE 流式解析器（处理分包/粘包与 `AbortSignal`）
