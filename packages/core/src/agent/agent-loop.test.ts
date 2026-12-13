@@ -339,4 +339,52 @@ describe("AgentSession", () => {
     expect(await fs.readFile(targetFile, "utf8")).toBe("const v = 1;\n");
     await expect(fs.stat(newFile)).rejects.toThrow();
   });
+
+  it("supports hot-switching model via setModel and streams live tool_output_delta from bash", async () => {
+    const cwd = await makeTempDir();
+    const provider = new MockProvider([
+      [
+        {
+          type: "tool_call_delta",
+          index: 0,
+          id: "c1",
+          name: "bash",
+          argumentsDelta: '{"command":"echo line-1; sleep 0.05; echo line-2"}',
+        },
+        { type: "done", finishReason: "tool_calls" },
+      ],
+      [
+        { type: "text_delta", delta: "ok" },
+        { type: "done", finishReason: "stop" },
+      ],
+      [
+        { type: "text_delta", delta: "second model reply" },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+
+    const session = new AgentSession({
+      provider,
+      tools: createBuiltinToolRegistry(),
+      model: "glm-5",
+      cwd,
+    });
+
+    const events = await collectEvents(session.run("跑两行输出"));
+    const outputDeltas = events
+      .filter(
+        (e): e is Extract<AgentEvent, { type: "tool_output_delta" }> =>
+          e.type === "tool_output_delta",
+      )
+      .map((e) => e.delta)
+      .join("");
+    expect(outputDeltas).toContain("line-1");
+    expect(outputDeltas).toContain("line-2");
+    expect(provider.recordedRequests[0]?.model).toBe("glm-5");
+
+    session.setModel("glm-4.7");
+    expect(session.getModel()).toBe("glm-4.7");
+    await collectEvents(session.run("用新模型回复"));
+    expect(provider.recordedRequests[2]?.model).toBe("glm-4.7");
+  });
 });

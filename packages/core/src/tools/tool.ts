@@ -11,6 +11,8 @@ export interface ToolContext {
   readonly logger: Logger;
   /** 写操作前由引擎注入的快照钩子，用于在修改或创建目标文件前保留原始状态。 */
   readonly beforeWrite?: (absolutePath: string) => Promise<void>;
+  /** 耗时工具（如 bash）可选调用的实时输出回调，用于流式向 UI 推送进展。 */
+  readonly onOutput?: (chunk: string) => void;
 }
 
 /** 单个 Agent 工具的元数据、参数 Schema 与执行契约。 */

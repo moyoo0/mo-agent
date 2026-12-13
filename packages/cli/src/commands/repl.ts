@@ -7,11 +7,15 @@ import type {
   ApprovalHandler,
   CheckpointManager,
 } from "@mo-agent/core";
+import { addUsage, type CumulativeUsage, EMPTY_USAGE, formatCostReport } from "../ui/cost.js";
+import { getRecommendedModels } from "../ui/models.js";
 import { runAgentTurn } from "./runner.js";
 
 export interface StartReplOptions {
   readonly session: AgentSession;
   readonly sessionId: string;
+  readonly provider: "anthropic" | "openai-compatible";
+  readonly baseUrl: string;
   readonly model: string;
   readonly cwd: string;
   readonly checkpointManager: CheckpointManager;
@@ -48,6 +52,7 @@ export async function startRepl(options: StartReplOptions): Promise<void> {
   });
 
   let activeTurnController: AbortController | undefined;
+  let cumulativeUsage: CumulativeUsage = EMPTY_USAGE;
 
   const onSigint = () => {
     if (activeTurnController !== undefined) {
@@ -101,10 +106,48 @@ export async function startRepl(options: StartReplOptions): Promise<void> {
 
       if (trimmed === "/help") {
         options.writeOut("可用内置命令:");
-        options.writeOut("  /help   查看帮助");
-        options.writeOut("  /undo   回滚上一轮对工作区文件的修改或创建");
-        options.writeOut("  /clear  清空当前会话上下文");
-        options.writeOut("  /exit   退出 mo-agent");
+        options.writeOut("  /help          查看帮助");
+        options.writeOut("  /cost          查看本会话累计 Token 与估算费用");
+        options.writeOut("  /model [name]  查看或热切换当前模型");
+        options.writeOut("  /undo          回滚上一轮对工作区文件的修改或创建");
+        options.writeOut("  /clear         清空当前会话上下文");
+        options.writeOut("  /exit          退出 mo-agent");
+        continue;
+      }
+
+      if (trimmed === "/cost") {
+        options.writeOut(formatCostReport(cumulativeUsage, options.session.getModel()));
+        continue;
+      }
+
+      if (trimmed === "/model" || trimmed.startsWith("/model ")) {
+        const nextModel = trimmed.slice("/model".length).trim();
+        if (nextModel.length === 0) {
+          const current = options.session.getModel();
+          const models = getRecommendedModels(options.provider, options.baseUrl, current);
+          options.writeOut(`当前模型: ${current}，可选模型列表：`);
+          models.forEach((m, idx) => {
+            const mark = m.id === current ? " (当前)" : "";
+            options.writeOut(`  [${idx + 1}] ${m.id}${mark} — ${m.description}`);
+          });
+          try {
+            const picked = (await rl.question("输入编号或模型名 (直接回车取消): ")).trim();
+            if (picked.length > 0) {
+              const num = Number(picked);
+              const target =
+                Number.isInteger(num) && num >= 1 && num <= models.length
+                  ? (models[num - 1]?.id ?? picked)
+                  : picked;
+              options.session.setModel(target);
+              options.writeOut(`已切换模型为: ${options.session.getModel()}`);
+            }
+          } catch {
+            // 输入中断时保持原模型不变
+          }
+        } else {
+          options.session.setModel(nextModel);
+          options.writeOut(`已切换模型为: ${options.session.getModel()}`);
+        }
         continue;
       }
 
@@ -128,6 +171,7 @@ export async function startRepl(options: StartReplOptions): Promise<void> {
 
       if (trimmed === "/clear") {
         options.session.clear();
+        cumulativeUsage = EMPTY_USAGE;
         await options.onClear?.();
         options.writeOut("已清空当前会话上下文。");
         continue;
@@ -135,7 +179,7 @@ export async function startRepl(options: StartReplOptions): Promise<void> {
 
       activeTurnController = new AbortController();
       try {
-        await runAgentTurn(options.session, trimmed, {
+        const res = await runAgentTurn(options.session, trimmed, {
           json: false,
           writeOut: options.writeOut,
           writeRaw: options.writeRaw,
@@ -143,6 +187,9 @@ export async function startRepl(options: StartReplOptions): Promise<void> {
           signal: activeTurnController.signal,
           approvalHandler,
         });
+        for (const u of res.usages) {
+          cumulativeUsage = addUsage(cumulativeUsage, u);
+        }
       } finally {
         activeTurnController = undefined;
       }

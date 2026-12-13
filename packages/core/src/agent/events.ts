@@ -35,6 +35,12 @@ export type AgentEvent =
       readonly summary: string;
     }
   | {
+      readonly type: "tool_output_delta";
+      readonly callId: string;
+      readonly toolName: string;
+      readonly delta: string;
+    }
+  | {
       readonly type: "tool_call_end";
       readonly callId: string;
       readonly toolName: string;

@@ -32,7 +32,7 @@ flowchart LR
 | **M0：工程底座**            | pnpm Workspace、严格 TS、Biome、Vitest、dependency-cruiser、Lefthook、CI、核心契约与 `doctor` 命令                                     | 已完成 |
 | **M1：最小闭环引擎**        | 原生 SSE 流式解析、OpenAI 兼容接口（优先 DeepSeek）+ MockProvider、`AgentLoop`、`read`/`edit`/`grep`/`bash`、Headless `-p` 与基础 REPL | 已完成 |
 | **M2：安全与持久化**        | 分级权限审批门控、全链路 `AbortSignal` (`Ctrl+C`)、JSONL 会话持久化 (`--resume`)、文件快照 `/undo`                                     | 已完成 |
-| **M3：现代 TUI 体验**       | Ink 终端 UI、流式 Markdown 与代码高亮、Diff 预览确认弹窗、Slash 命令、`@file` 路径补全                                                 | 计划中 |
+| **M3：现代 TUI 体验**       | Ink 终端 UI、流式 Markdown 与代码高亮、Diff 预览确认弹窗、Slash 命令、`@file` 路径补全                                                 | 已完成 |
 | **M4：Context Engineering** | Token 预算统计、旧工具输出折叠、自动 `/compact` 压缩、`AGENTS.md` + Git 上下文注入、`tree-sitter` Repo Map                             | 计划中 |
 | **M5：生态与作品集收官**    | MCP Client、只读 Research Subagent、Coding Eval 评测报告、`VHS` 高清 Demo GIF、npm 发布                                                | 计划中 |
 
@@ -41,7 +41,7 @@ flowchart LR
 - **运行时与包管理**：Node.js 22+ & pnpm Workspace
 - **语言与构建**：TypeScript（严格模式 + `NodeNext`）、`tsdown`
 - **边界校验**：`zod` v4
-- **CLI 交互**：`commander`（M3 引入 `ink`）
+- **CLI 交互**：`commander` + `ink` + `react` + `diff`
 - **自动化工程护栏**：`Biome`（格式化 + Lint）、`dependency-cruiser`（架构依赖边界检查）、`Vitest`、`Lefthook`、GitHub Actions
 
 ## 本地开发与校验
@@ -67,8 +67,11 @@ mo-agent -p "检查当前项目结构并总结"
 # 使用 DeepSeek Reasoner 模型并输出 NDJSON 事件流
 mo-agent -m deepseek-reasoner -p "查找 TODO 注释" --json
 
-# 进入交互式多轮终端对话（支持 /help、/undo、/clear、/exit 与写/命令交互审批）
+# 进入 Ink 现代 TUI 终端对话（支持 @file 补全、Diff 审批预览、/cost、/model、/undo、/clear）
 mo-agent
+
+# 强制使用纯文本 REPL（兼容旧终端或管道环境）
+mo-agent --plain
 
 # 非交互模式自动放行常规写文件/命令（高危命令仍拦截）
 mo-agent --yes -p "运行 pnpm test 并修复失败用例"

@@ -149,7 +149,7 @@ function makeTurnEndEvent(
 export class AgentSession {
   private readonly provider: LLMProvider;
   private readonly tools: ToolRegistry;
-  private readonly model: string;
+  private model: string;
   private readonly cwd: string;
   private readonly systemPrompt: string;
   private readonly maxTurns: number;
@@ -177,6 +177,18 @@ export class AgentSession {
 
   getMessages(): readonly ChatMessage[] {
     return this.messages;
+  }
+
+  getModel(): string {
+    return this.model;
+  }
+
+  setModel(model: string): void {
+    const trimmed = model.trim();
+    if (trimmed.length === 0) {
+      throw new AgentError("CONFIG_INVALID", "模型名称不能为空");
+    }
+    this.model = trimmed;
   }
 
   clear(): void {
@@ -250,12 +262,13 @@ export class AgentSession {
     };
   }
 
-  private buildToolContext(signal: AbortSignal): ToolContext {
+  private buildToolContext(signal: AbortSignal, onOutput?: (chunk: string) => void): ToolContext {
     const ctx: {
       cwd: string;
       signal: AbortSignal;
       logger: Logger;
       beforeWrite?: (absolutePath: string) => Promise<void>;
+      onOutput?: (chunk: string) => void;
     } = {
       cwd: this.cwd,
       signal,
@@ -264,6 +277,9 @@ export class AgentSession {
     const ckpt = this.checkpointManager;
     if (ckpt !== undefined) {
       ctx.beforeWrite = (absPath) => ckpt.captureFile(absPath);
+    }
+    if (onOutput !== undefined) {
+      ctx.onOutput = onOutput;
     }
     return ctx;
   }
@@ -421,19 +437,71 @@ export class AgentSession {
             if (deniedResult !== undefined) {
               result = deniedResult;
             } else {
-              try {
-                result = await prepared.tool.execute(
-                  prepared.validatedData,
-                  this.buildToolContext(signal),
-                );
-              } catch (error) {
-                if (error instanceof AgentError && error.code === "ABORTED") {
-                  throw error;
+              const outputQueue: string[] = [];
+              let notifyOutput: (() => void) | undefined;
+              let toolDone = false;
+              let toolError: unknown;
+              let toolResult: ToolExecutionResult | undefined;
+
+              const pushOutput = (chunk: string) => {
+                if (chunk.length === 0) {
+                  return;
+                }
+                outputQueue.push(chunk);
+                const wake = notifyOutput;
+                notifyOutput = undefined;
+                wake?.();
+              };
+
+              const execPromise = prepared.tool
+                .execute(prepared.validatedData, this.buildToolContext(signal, pushOutput))
+                .then((res) => {
+                  toolResult = res;
+                })
+                .catch((err: unknown) => {
+                  toolError = err;
+                })
+                .finally(() => {
+                  toolDone = true;
+                  const wake = notifyOutput;
+                  notifyOutput = undefined;
+                  wake?.();
+                });
+
+              while (!toolDone || outputQueue.length > 0) {
+                while (outputQueue.length > 0) {
+                  const delta = outputQueue.shift();
+                  if (delta !== undefined) {
+                    yield {
+                      type: "tool_output_delta",
+                      callId: call.id,
+                      toolName: call.name,
+                      delta,
+                    };
+                  }
+                }
+                if (!toolDone) {
+                  await new Promise<void>((resolve) => {
+                    notifyOutput = resolve;
+                  });
+                }
+              }
+
+              await execPromise;
+
+              if (toolError !== undefined) {
+                if (toolError instanceof AgentError && toolError.code === "ABORTED") {
+                  throw toolError;
                 }
                 result = {
                   ok: false,
-                  error: `工具 "${call.name}" 发生未捕获异常: ${error instanceof Error ? error.message : String(error)}`,
+                  error: `工具 "${call.name}" 发生未捕获异常: ${toolError instanceof Error ? toolError.message : String(toolError)}`,
                   hint: "请检查参数或换一种方式完成该操作。",
+                };
+              } else {
+                result = toolResult ?? {
+                  ok: false,
+                  error: `工具 "${call.name}" 未返回结果`,
                 };
               }
             }

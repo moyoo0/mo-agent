@@ -72,10 +72,14 @@ export const bashTool: Tool<typeof BashInputSchema> = {
       let settled = false;
 
       child.stdout.on("data", (data: Buffer) => {
-        chunks.push(data.toString("utf8"));
+        const text = data.toString("utf8");
+        chunks.push(text);
+        ctx.onOutput?.(text);
       });
       child.stderr.on("data", (data: Buffer) => {
-        chunks.push(data.toString("utf8"));
+        const text = data.toString("utf8");
+        chunks.push(text);
+        ctx.onOutput?.(text);
       });
 
       const cleanup = () => {
