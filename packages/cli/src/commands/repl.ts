@@ -8,11 +8,14 @@ import type {
   CheckpointManager,
 } from "@mo-agent/core";
 import { addUsage, type CumulativeUsage, EMPTY_USAGE, formatCostReport } from "../ui/cost.js";
+import { getRecommendedModels } from "../ui/models.js";
 import { runAgentTurn } from "./runner.js";
 
 export interface StartReplOptions {
   readonly session: AgentSession;
   readonly sessionId: string;
+  readonly provider: "anthropic" | "openai-compatible";
+  readonly baseUrl: string;
   readonly model: string;
   readonly cwd: string;
   readonly checkpointManager: CheckpointManager;
@@ -120,7 +123,27 @@ export async function startRepl(options: StartReplOptions): Promise<void> {
       if (trimmed === "/model" || trimmed.startsWith("/model ")) {
         const nextModel = trimmed.slice("/model".length).trim();
         if (nextModel.length === 0) {
-          options.writeOut(`当前模型: ${options.session.getModel()}（用法: /model <模型名>）`);
+          const current = options.session.getModel();
+          const models = getRecommendedModels(options.provider, options.baseUrl, current);
+          options.writeOut(`当前模型: ${current}，可选模型列表：`);
+          models.forEach((m, idx) => {
+            const mark = m.id === current ? " (当前)" : "";
+            options.writeOut(`  [${idx + 1}] ${m.id}${mark} — ${m.description}`);
+          });
+          try {
+            const picked = (await rl.question("输入编号或模型名 (直接回车取消): ")).trim();
+            if (picked.length > 0) {
+              const num = Number(picked);
+              const target =
+                Number.isInteger(num) && num >= 1 && num <= models.length
+                  ? (models[num - 1]?.id ?? picked)
+                  : picked;
+              options.session.setModel(target);
+              options.writeOut(`已切换模型为: ${options.session.getModel()}`);
+            }
+          } catch {
+            // 输入中断时保持原模型不变
+          }
         } else {
           options.session.setModel(nextModel);
           options.writeOut(`已切换模型为: ${options.session.getModel()}`);

@@ -5,6 +5,8 @@ import { App } from "./App.js";
 export interface StartTuiOptions {
   readonly session: AgentSession;
   readonly sessionId: string;
+  readonly provider: "anthropic" | "openai-compatible";
+  readonly baseUrl: string;
   readonly model: string;
   readonly cwd: string;
   readonly checkpointManager: CheckpointManager;
@@ -21,6 +23,8 @@ export async function startTui(options: StartTuiOptions): Promise<void> {
     <App
       session={options.session}
       sessionId={options.sessionId}
+      provider={options.provider}
+      baseUrl={options.baseUrl}
       initialModel={options.model}
       cwd={options.cwd}
       checkpointManager={options.checkpointManager}

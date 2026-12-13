@@ -4,8 +4,10 @@ import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
 import { DiffView } from "./components/DiffView.js";
 import { HeaderBar } from "./components/HeaderBar.js";
+import { ModelPicker } from "./components/ModelPicker.js";
 import { ToolCard } from "./components/ToolCard.js";
 import { EMPTY_USAGE } from "./cost.js";
+import { getRecommendedModels } from "./models.js";
 
 function renderToText(element: ReactNode): string {
   const stream = new PassThrough() as PassThrough & {
@@ -17,6 +19,17 @@ function renderToText(element: ReactNode): string {
   stream.rows = 30;
   stream.isTTY = false;
 
+  const stdin = new PassThrough() as PassThrough & {
+    isTTY: boolean;
+    setRawMode: (mode: boolean) => void;
+    ref: () => void;
+    unref: () => void;
+  };
+  stdin.isTTY = true;
+  stdin.setRawMode = () => {};
+  stdin.ref = () => {};
+  stdin.unref = () => {};
+
   const chunks: string[] = [];
   stream.on("data", (buf: Buffer) => {
     chunks.push(buf.toString("utf8"));
@@ -24,9 +37,11 @@ function renderToText(element: ReactNode): string {
 
   const instance = render(element, {
     stdout: stream as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as NodeJS.ReadStream,
     patchConsole: false,
   });
   instance.unmount();
+  stdin.end();
 
   return chunks.join("");
 }
@@ -77,5 +92,22 @@ describe("Ink UI components", () => {
     expect(cardOut).toContain("✓");
     expect(cardOut).toContain("read_file");
     expect(cardOut).toContain("4ms");
+  });
+
+  it("renders ModelPicker with current model marker and shortcuts", () => {
+    const models = getRecommendedModels(
+      "anthropic",
+      "https://open.bigmodel.cn/api/anthropic",
+      "glm-5",
+    );
+    const out = renderToText(
+      <ModelPicker models={models} currentModel="glm-5" onSelect={() => {}} onCancel={() => {}} />,
+    );
+
+    expect(out).toContain("选择要切换的模型");
+    expect(out).toContain("glm-5");
+    expect(out).toContain("(当前)");
+    expect(out).toContain("glm-4.7");
+    expect(out).toContain("[Enter] 确认切换");
   });
 });

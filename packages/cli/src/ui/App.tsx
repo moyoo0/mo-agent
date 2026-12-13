@@ -7,16 +7,18 @@ import type {
   CheckpointManager,
 } from "@mo-agent/core";
 import { Box, Static, Text, useApp, useInput } from "ink";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GLYPHS, THEME } from "../theme/tokens.js";
 import { ApprovalBox } from "./components/ApprovalBox.js";
 import { HeaderBar } from "./components/HeaderBar.js";
 import { InputBox } from "./components/InputBox.js";
+import { ModelPicker } from "./components/ModelPicker.js";
 import { ToolCard, type ToolCardItem } from "./components/ToolCard.js";
 import { addUsage, type CumulativeUsage, EMPTY_USAGE, formatCostReport } from "./cost.js";
 import { computeEditDiffPreview, type DiffLine } from "./diff-preview.js";
 import { scanWorkspaceFiles } from "./file-mention.js";
 import { MarkdownText } from "./markdown.js";
+import { getRecommendedModels } from "./models.js";
 
 type TimelineEntry =
   | { readonly id: string; readonly kind: "user"; readonly text: string }
@@ -35,6 +37,8 @@ interface PendingApproval {
 export interface AppProps {
   readonly session: AgentSession;
   readonly sessionId: string;
+  readonly provider: "anthropic" | "openai-compatible";
+  readonly baseUrl: string;
   readonly initialModel: string;
   readonly cwd: string;
   readonly checkpointManager: CheckpointManager;
@@ -64,6 +68,8 @@ function formatDisplayPath(cwd: string, absPath: string): string {
 export function App({
   session,
   sessionId,
+  provider,
+  baseUrl,
   initialModel,
   cwd,
   checkpointManager,
@@ -101,7 +107,13 @@ export function App({
   const [liveText, setLiveText] = useState("");
   const [liveTools, setLiveTools] = useState<ToolCardItem[]>([]);
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | undefined>();
+  const [showModelPicker, setShowModelPicker] = useState(false);
   const [workspaceFiles, setWorkspaceFiles] = useState<readonly string[]>([]);
+
+  const modelOptions = useMemo(
+    () => getRecommendedModels(provider, baseUrl, model),
+    [provider, baseUrl, model],
+  );
 
   const abortControllerRef = useRef<AbortController | undefined>(undefined);
   const pendingApprovalRef = useRef<PendingApproval | undefined>(undefined);
@@ -117,6 +129,10 @@ export function App({
 
   useInput((input, key) => {
     if (key.ctrl && input === "c") {
+      if (showModelPicker) {
+        setShowModelPicker(false);
+        return;
+      }
       if (isBusy) {
         abortControllerRef.current?.abort();
         if (pendingApprovalRef.current !== undefined) {
@@ -168,11 +184,7 @@ export function App({
 
       if (cmd === "/model") {
         if (arg.length === 0) {
-          pushEntry({
-            id: nextId("sys"),
-            kind: "system",
-            text: `当前模型: ${session.getModel()}（用法: /model <模型名>）`,
-          });
+          setShowModelPicker(true);
           return;
         }
         session.setModel(arg);
@@ -458,9 +470,30 @@ export function App({
         />
       )}
 
+      {showModelPicker && (
+        <ModelPicker
+          models={modelOptions}
+          currentModel={model}
+          onSelect={(chosenModel) => {
+            session.setModel(chosenModel);
+            setModel(session.getModel());
+            setShowModelPicker(false);
+            pushEntry({
+              id: nextId("sys"),
+              kind: "system",
+              text: `已切换模型为: ${session.getModel()}`,
+            });
+          }}
+          onCancel={() => {
+            setShowModelPicker(false);
+          }}
+        />
+      )}
+
       <InputBox
-        isDisabled={isBusy || pendingApproval !== undefined}
+        isDisabled={isBusy || pendingApproval !== undefined || showModelPicker}
         workspaceFiles={workspaceFiles}
+        modelOptions={modelOptions}
         onSubmit={(val) => {
           void handleSubmit(val);
         }}

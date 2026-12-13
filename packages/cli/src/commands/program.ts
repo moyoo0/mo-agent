@@ -330,6 +330,8 @@ export function createProgram(io: CliIO = {}): Command {
       await startTui({
         session,
         sessionId,
+        provider: cfg.provider,
+        baseUrl: cfg.baseUrl,
         model: cfg.model,
         cwd,
         checkpointManager,
@@ -343,6 +345,8 @@ export function createProgram(io: CliIO = {}): Command {
     await startRepl({
       session,
       sessionId,
+      provider: cfg.provider,
+      baseUrl: cfg.baseUrl,
       model: cfg.model,
       cwd,
       checkpointManager,
