@@ -146,8 +146,10 @@ export async function runAgentTurn(
         hasError = true;
         options.writeErr(`错误 [${event.error.code}]: ${event.error.message}`);
         break;
-      case "tool_output_delta":
       case "context_compacted":
+        options.writeErr(`[上下文已压缩] ${event.beforeTokens} → ${event.afterTokens} tokens`);
+        break;
+      case "tool_output_delta":
         break;
     }
   }

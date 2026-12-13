@@ -27,14 +27,14 @@ flowchart LR
 
 ## 演进路线图
 
-| 阶段                        | 核心目标                                                                                                                               | 状态   |
-| :-------------------------- | :------------------------------------------------------------------------------------------------------------------------------------- | :----- |
-| **M0：工程底座**            | pnpm Workspace、严格 TS、Biome、Vitest、dependency-cruiser、Lefthook、CI、核心契约与 `doctor` 命令                                     | 已完成 |
-| **M1：最小闭环引擎**        | 原生 SSE 流式解析、OpenAI 兼容接口（优先 DeepSeek）+ MockProvider、`AgentLoop`、`read`/`edit`/`grep`/`bash`、Headless `-p` 与基础 REPL | 已完成 |
-| **M2：安全与持久化**        | 分级权限审批门控、全链路 `AbortSignal` (`Ctrl+C`)、JSONL 会话持久化 (`--resume`)、文件快照 `/undo`                                     | 已完成 |
-| **M3：现代 TUI 体验**       | Ink 终端 UI、流式 Markdown 与代码高亮、Diff 预览确认弹窗、Slash 命令、`@file` 路径补全                                                 | 已完成 |
-| **M4：Context Engineering** | Token 预算统计、旧工具输出折叠、自动 `/compact` 压缩、`AGENTS.md` + Git 上下文注入、`tree-sitter` Repo Map                             | 计划中 |
-| **M5：生态与作品集收官**    | MCP Client、只读 Research Subagent、Coding Eval 评测报告、`VHS` 高清 Demo GIF、npm 发布                                                | 计划中 |
+| 阶段                        | 核心目标                                                                                                                                                     | 状态   |
+| :-------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------- | :----- |
+| **M0：工程底座**            | pnpm Workspace、严格 TS、Biome、Vitest、dependency-cruiser、Lefthook、CI、核心契约与 `doctor` 命令                                                           | 已完成 |
+| **M1：最小闭环引擎**        | 原生 SSE 流式解析、OpenAI 兼容接口（优先 DeepSeek）+ MockProvider、`AgentLoop`、`read`/`edit`/`grep`/`bash`、Headless `-p` 与基础 REPL                       | 已完成 |
+| **M2：安全与持久化**        | 分级权限审批门控、全链路 `AbortSignal` (`Ctrl+C`)、JSONL 会话持久化 (`--resume`)、文件快照 `/undo`                                                           | 已完成 |
+| **M3：现代 TUI 体验**       | Ink 终端 UI、流式 Markdown 与代码高亮、Diff 预览确认弹窗、Slash 命令、`@file` 路径补全                                                                       | 已完成 |
+| **M4：Context Engineering** | Token 预算与 `Ctx` 占用监控、两级自动与 `/compact` 压缩、JSONL `compact` 快照、`AGENTS.md` + Git 上下文注入、轻量多语言 Repo Map 与 `.gitignore` 感知 `grep` | 已完成 |
+| **M5：生态与作品集收官**    | MCP Client、只读 Research Subagent、Coding Eval 评测报告、`VHS` 高清 Demo GIF、npm 发布                                                                      | 计划中 |
 
 ## 技术栈
 
@@ -67,11 +67,14 @@ mo-agent -p "检查当前项目结构并总结"
 # 使用 DeepSeek Reasoner 模型并输出 NDJSON 事件流
 mo-agent -m deepseek-reasoner -p "查找 TODO 注释" --json
 
-# 进入 Ink 现代 TUI 终端对话（支持 @file 补全、Diff 审批预览、/cost、/model、/undo、/clear）
+# 进入 Ink 现代 TUI 终端对话（支持 @file 补全、Diff 审批预览、Ctx 占用监控、/compact、/cost、/model、/undo、/clear）
 mo-agent
 
 # 强制使用纯文本 REPL（兼容旧终端或管道环境）
 mo-agent --plain
+
+# 禁用启动自动注入 AGENTS.md / Git 状态 / Repo Map
+mo-agent --no-context -p "只按当前指令回答"
 
 # 非交互模式自动放行常规写文件/命令（高危命令仍拦截）
 mo-agent --yes -p "运行 pnpm test 并修复失败用例"
@@ -88,6 +91,7 @@ mo-agent --resume latest
 - [分阶段路线图 (M0–M5)](./docs/roadmap.md)
 - [ADR 0001：Workspace 拆包与事件流架构决策](./docs/adr/0001-workspace-and-event-stream-architecture.md)
 - [ADR 0002：分级权限门控与 JSONL 会话持久化决策](./docs/adr/0002-permission-gate-and-jsonl-session.md)
+- [ADR 0003：上下文工程、缓存友好型两级压缩与零原生依赖 Repo Map](./docs/adr/0003-context-engineering-and-repo-map.md)
 
 ## 开源协议
 

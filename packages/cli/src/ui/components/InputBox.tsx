@@ -8,6 +8,7 @@ const SLASH_COMMANDS = [
   { cmd: "/help", desc: "查看可用命令与快捷键" },
   { cmd: "/cost", desc: "查看累计 Token 与估算费用" },
   { cmd: "/model", desc: "打开模型选择列表，或指定 /model <名称>" },
+  { cmd: "/compact", desc: "压缩当前会话历史以释放上下文窗口" },
   { cmd: "/undo", desc: "回滚上一轮工作区文件修改" },
   { cmd: "/clear", desc: "清空当前会话上下文" },
   { cmd: "/exit", desc: "退出 mo-agent" },

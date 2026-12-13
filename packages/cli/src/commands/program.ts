@@ -3,16 +3,20 @@ import {
   AgentSession,
   AnthropicProvider,
   type ApprovalHandler,
+  buildDefaultSystemPrompt,
+  buildRepoMap,
   type ChatMessage,
   CheckpointManager,
   CORE_VERSION,
   createBuiltinToolRegistry,
+  formatProjectContext,
   generateSessionId,
   getDefaultConfigPath,
   getDefaultSessionsDir,
   JsonlSessionStore,
   type LLMProvider,
   loadConfig,
+  loadProjectContext,
   type MoAgentConfig,
   type MoAgentConfigInput,
   OpenAICompatibleProvider,
@@ -50,6 +54,7 @@ interface RootOptions {
   readonly yes?: boolean;
   readonly resume?: string;
   readonly save?: boolean;
+  readonly context?: boolean;
   readonly plain?: boolean;
 }
 
@@ -145,6 +150,7 @@ export function createProgram(io: CliIO = {}): Command {
     .option("-y, --yes", "自动放行常规写文件/命令操作（高危命令仍拦截）")
     .option("--resume <sessionId>", "恢复历史会话（支持传 latest 恢复最近一次会话）")
     .option("--no-save", "本次运行不保存 JSONL 会话记录")
+    .option("--no-context", "禁用项目上下文（AGENTS.md / git / Repo Map）自动注入")
     .option("--plain", "强制使用纯文本 REPL，禁用 Ink 现代终端界面")
     .option("--json", "输出机器可读的 NDJSON 事件流");
 
@@ -273,31 +279,56 @@ export function createProgram(io: CliIO = {}): Command {
     });
     const checkpointManager = new CheckpointManager();
 
+    const ensureSessionCreated = async () => {
+      if (!sessionCreated) {
+        await store.create({
+          sessionId,
+          cwd,
+          model: cfg.model,
+          provider: cfg.provider,
+        });
+        sessionCreated = true;
+      }
+    };
+
     const onMessage = saveEnabled
       ? async (msg: ChatMessage) => {
-          if (!sessionCreated) {
-            await store.create({
-              sessionId,
-              cwd,
-              model: cfg.model,
-              provider: cfg.provider,
-            });
-            sessionCreated = true;
-          }
+          await ensureSessionCreated();
           await store.appendMessage(sessionId, msg);
         }
       : undefined;
+
+    const onCompact = saveEnabled
+      ? async (messages: readonly ChatMessage[]) => {
+          await ensureSessionCreated();
+          await store.appendCompact(sessionId, messages);
+        }
+      : undefined;
+
+    let systemPrompt: string;
+    if (opts.context !== false) {
+      const [projectCtx, repoMap] = await Promise.all([loadProjectContext(cwd), buildRepoMap(cwd)]);
+      const formattedCtx = formatProjectContext(projectCtx);
+      systemPrompt = buildDefaultSystemPrompt(cwd, {
+        ...(formattedCtx.length > 0 ? { projectContext: formattedCtx } : {}),
+        ...(repoMap.length > 0 ? { repoMap } : {}),
+      });
+    } else {
+      systemPrompt = buildDefaultSystemPrompt(cwd);
+    }
 
     const session = new AgentSession({
       provider,
       tools: createBuiltinToolRegistry(),
       model: cfg.model,
       cwd,
+      systemPrompt,
       maxTurns: cfg.maxTurns,
       permissionManager,
       checkpointManager,
       ...(initialMessages !== undefined ? { initialMessages } : {}),
       ...(onMessage !== undefined ? { onMessage } : {}),
+      ...(onCompact !== undefined ? { onCompact } : {}),
       ...(io.approvalHandler !== undefined ? { approvalHandler: io.approvalHandler } : {}),
     });
 

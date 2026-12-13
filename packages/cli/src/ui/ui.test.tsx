@@ -55,12 +55,14 @@ describe("Ink UI components", () => {
         cwd="/tmp/mo-agent"
         usage={{ ...EMPTY_USAGE, inputTokens: 1200, outputTokens: 300, turns: 1 }}
         autoApprove={true}
+        contextUsageRatio={0.42}
       />,
     );
 
     expect(out).toContain("mo-agent");
     expect(out).toContain("glm-5");
     expect(out).toContain("auto-yes");
+    expect(out).toContain("Ctx:42%");
     expect(out).toContain("Tokens:1500");
   });
 

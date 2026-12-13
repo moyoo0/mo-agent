@@ -87,6 +87,7 @@ export function App({
 
   const [model, setModel] = useState(initialModel);
   const [usage, setUsage] = useState<CumulativeUsage>(EMPTY_USAGE);
+  const [contextRatio, setContextRatio] = useState(() => session.getContextBudget().usageRatio);
   const [clearEpoch, setClearEpoch] = useState(0);
   const [entries, setEntries] = useState<TimelineEntry[]>(() => {
     const init: TimelineEntry[] = [
@@ -96,7 +97,7 @@ export function App({
         text:
           resumedMessageCount !== undefined && resumedMessageCount > 0
             ? `已恢复会话 ${sessionId}（历史消息 ${resumedMessageCount} 条）。输入 /help 查看命令。`
-            : "M3 现代终端模式已就绪。支持 @file 路径补全、Diff 审批预览、/cost、/model 与 /undo。",
+            : "终端交互已就绪。支持 @file 补全、Diff 审批预览、上下文自动压缩、/compact、/model 与 /undo。",
       },
     ];
     return init;
@@ -122,6 +123,10 @@ export function App({
   const refreshFiles = useCallback(() => {
     void scanWorkspaceFiles(cwd).then(setWorkspaceFiles);
   }, [cwd]);
+
+  const refreshContextRatio = useCallback(() => {
+    setContextRatio(session.getContextBudget().usageRatio);
+  }, [session]);
 
   useEffect(() => {
     refreshFiles();
@@ -169,6 +174,7 @@ export function App({
             "  /help          查看命令说明",
             "  /cost          查看本会话累计 Token 与估算费用",
             "  /model [name]  查看或热切换当前模型",
+            "  /compact       手动压缩较早会话历史以释放上下文窗口",
             "  /undo          回滚上一轮对工作区文件的改动",
             "  /clear         清空当前会话上下文",
             "  /exit          退出 mo-agent",
@@ -189,11 +195,43 @@ export function App({
         }
         session.setModel(arg);
         setModel(session.getModel());
+        refreshContextRatio();
         pushEntry({
           id: nextId("sys"),
           kind: "system",
           text: `已切换模型为: ${session.getModel()}`,
         });
+        return;
+      }
+
+      if (cmd === "/compact") {
+        setIsBusy(true);
+        try {
+          const res = await session.compact();
+          refreshContextRatio();
+          if (!res.compacted) {
+            const budget = session.getContextBudget();
+            pushEntry({
+              id: nextId("sys"),
+              kind: "system",
+              text: `当前历史消息较少（估算 ${budget.usedTokens}/${budget.maxTokens} tokens），无需压缩。`,
+            });
+          } else {
+            pushEntry({
+              id: nextId("sys"),
+              kind: "system",
+              text: `[上下文已压缩] ${res.beforeTokens} → ${res.afterTokens} tokens`,
+            });
+          }
+        } catch (error) {
+          pushEntry({
+            id: nextId("err"),
+            kind: "error",
+            text: `压缩失败: ${error instanceof Error ? error.message : String(error)}`,
+          });
+        } finally {
+          setIsBusy(false);
+        }
         return;
       }
 
@@ -218,6 +256,7 @@ export function App({
         await onClear?.();
         setClearEpoch((prev) => prev + 1);
         setUsage(EMPTY_USAGE);
+        refreshContextRatio();
         setEntries([{ id: nextId("sys"), kind: "system", text: "已清空当前会话上下文。" }]);
         return;
       }
@@ -228,7 +267,19 @@ export function App({
         text: `未知命令: ${cmdLine}，输入 /help 查看支持命令。`,
       });
     },
-    [checkpointManager, cwd, exit, model, nextId, onClear, pushEntry, refreshFiles, session, usage],
+    [
+      checkpointManager,
+      cwd,
+      exit,
+      model,
+      nextId,
+      onClear,
+      pushEntry,
+      refreshContextRatio,
+      refreshFiles,
+      session,
+      usage,
+    ],
   );
 
   const handleSubmit = useCallback(
@@ -363,10 +414,19 @@ export function App({
               setLiveTools(activeTools);
               break;
             }
+            case "context_compacted":
+              pushEntry({
+                id: nextId("sys"),
+                kind: "system",
+                text: `[上下文已自动压缩] ${event.beforeTokens} → ${event.afterTokens} tokens`,
+              });
+              refreshContextRatio();
+              break;
             case "turn_end":
               if (event.usage !== undefined) {
                 setUsage((prev) => addUsage(prev, event.usage));
               }
+              refreshContextRatio();
               flushStreamingToStatic();
               if (event.stopReason === "aborted") {
                 pushEntry({ id: nextId("sys"), kind: "system", text: "[已中断当前轮次]" });
@@ -388,7 +448,6 @@ export function App({
               break;
             case "turn_start":
             case "tool_approval_required":
-            case "context_compacted":
               break;
           }
         }
@@ -397,12 +456,13 @@ export function App({
         abortControllerRef.current = undefined;
         setPendingApproval(undefined);
         setIsBusy(false);
+        refreshContextRatio();
         if (modifiedFiles) {
           refreshFiles();
         }
       }
     },
-    [cwd, handleSlashCommand, nextId, pushEntry, refreshFiles, session],
+    [cwd, handleSlashCommand, nextId, pushEntry, refreshContextRatio, refreshFiles, session],
   );
 
   return (
@@ -413,6 +473,7 @@ export function App({
         cwd={cwd}
         usage={usage}
         autoApprove={autoApprove}
+        contextUsageRatio={contextRatio}
       />
 
       <Static key={clearEpoch} items={entries}>
@@ -477,6 +538,7 @@ export function App({
           onSelect={(chosenModel) => {
             session.setModel(chosenModel);
             setModel(session.getModel());
+            refreshContextRatio();
             setShowModelPicker(false);
             pushEntry({
               id: nextId("sys"),

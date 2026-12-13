@@ -44,10 +44,17 @@ const SessionClearRecordSchema = z.object({
   timestamp: z.string(),
 });
 
+const SessionCompactRecordSchema = z.object({
+  type: z.literal("compact"),
+  timestamp: z.string(),
+  messages: z.array(ChatMessageSchema),
+});
+
 const SessionRecordSchema = z.discriminatedUnion("type", [
   SessionMetaRecordSchema,
   SessionMessageRecordSchema,
   SessionClearRecordSchema,
+  SessionCompactRecordSchema,
 ]);
 
 export interface SessionMeta {
@@ -195,6 +202,19 @@ export class JsonlSessionStore {
     await fs.appendFile(filePath, `${line}\n`, "utf8");
   }
 
+  /**
+   * 写入上下文压缩后的消息快照，恢复会话时将以该快照替代更早的冗余历史。
+   */
+  async appendCompact(sessionId: string, messages: readonly ChatMessage[]): Promise<void> {
+    const filePath = this.getSessionFilePath(sessionId);
+    const line = JSON.stringify({
+      type: "compact",
+      timestamp: new Date().toISOString(),
+      messages,
+    });
+    await fs.appendFile(filePath, `${line}\n`, "utf8");
+  }
+
   async load(sessionId: string): Promise<LoadedSession> {
     const filePath = this.getSessionFilePath(sessionId);
     let raw: string;
@@ -244,6 +264,8 @@ export class JsonlSessionStore {
         };
       } else if (record.type === "clear") {
         messages = [];
+      } else if (record.type === "compact") {
+        messages = record.messages.map(normalizeChatMessage);
       } else {
         messages.push(normalizeChatMessage(record.message));
       }

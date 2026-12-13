@@ -54,6 +54,18 @@ describe("JsonlSessionStore", () => {
     await store.appendMessage(id, { role: "user", content: "清空后的新问题" });
     const afterClear = await store.load(id);
     expect(afterClear.messages).toEqual([{ role: "user", content: "清空后的新问题" }]);
+
+    await store.appendCompact(id, [
+      { role: "user", content: "[会话历史压缩摘要] 前情提要" },
+      { role: "assistant", content: "收到" },
+    ]);
+    await store.appendMessage(id, { role: "user", content: "压缩后新提问" });
+    const afterCompact = await store.load(id);
+    expect(afterCompact.messages).toEqual([
+      { role: "user", content: "[会话历史压缩摘要] 前情提要" },
+      { role: "assistant", content: "收到" },
+      { role: "user", content: "压缩后新提问" },
+    ]);
   });
 
   it("lists sessions sorted newest-first and rejects unsafe session IDs", async () => {

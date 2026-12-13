@@ -109,6 +109,7 @@ export async function startRepl(options: StartReplOptions): Promise<void> {
         options.writeOut("  /help          查看帮助");
         options.writeOut("  /cost          查看本会话累计 Token 与估算费用");
         options.writeOut("  /model [name]  查看或热切换当前模型");
+        options.writeOut("  /compact       手动压缩较早会话上下文");
         options.writeOut("  /undo          回滚上一轮对工作区文件的修改或创建");
         options.writeOut("  /clear         清空当前会话上下文");
         options.writeOut("  /exit          退出 mo-agent");
@@ -147,6 +148,20 @@ export async function startRepl(options: StartReplOptions): Promise<void> {
         } else {
           options.session.setModel(nextModel);
           options.writeOut(`已切换模型为: ${options.session.getModel()}`);
+        }
+        continue;
+      }
+
+      if (trimmed === "/compact") {
+        options.writeOut("正在执行上下文摘要压缩...");
+        const res = await options.session.compact();
+        if (!res.compacted) {
+          const budget = options.session.getContextBudget();
+          options.writeOut(
+            `当前历史消息较少（估算 ${budget.usedTokens}/${budget.maxTokens} tokens），无需压缩。`,
+          );
+        } else {
+          options.writeOut(`上下文压缩完成：${res.beforeTokens} → ${res.afterTokens} tokens。`);
         }
         continue;
       }
