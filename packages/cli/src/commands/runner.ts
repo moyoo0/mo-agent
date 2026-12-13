@@ -1,4 +1,4 @@
-import type { AgentEvent, AgentSession, ApprovalHandler } from "@mo-agent/core";
+import type { AgentEvent, AgentSession, ApprovalHandler, TokenUsage } from "@mo-agent/core";
 
 export interface RunAgentTurnOptions {
   readonly json: boolean;
@@ -11,6 +11,7 @@ export interface RunAgentTurnOptions {
 
 export interface RunAgentTurnResult {
   readonly hasError: boolean;
+  readonly usages: readonly TokenUsage[];
 }
 
 function serializeEventForJson(event: AgentEvent): string {
@@ -52,6 +53,7 @@ export async function runAgentTurn(
   let hasError = false;
   let inReasoning = false;
   let wroteStreamedChars = false;
+  const usages: TokenUsage[] = [];
 
   const runOpts: { signal?: AbortSignal; approvalHandler?: ApprovalHandler } = {};
   if (options.signal !== undefined) {
@@ -126,6 +128,7 @@ export async function runAgentTurn(
         }
         if (event.stopReason === "end_turn" && event.usage !== undefined) {
           const u = event.usage;
+          usages.push(u);
           const extra: string[] = [];
           if (u.reasoningTokens !== undefined) {
             extra.push(`思考 ${u.reasoningTokens}`);
@@ -143,10 +146,11 @@ export async function runAgentTurn(
         hasError = true;
         options.writeErr(`错误 [${event.error.code}]: ${event.error.message}`);
         break;
+      case "tool_output_delta":
       case "context_compacted":
         break;
     }
   }
 
-  return { hasError };
+  return { hasError, usages };
 }

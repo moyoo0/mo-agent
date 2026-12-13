@@ -54,13 +54,14 @@ function createTestHarness(
 }
 
 describe("mo-agent CLI", () => {
-  it("prints CLI version on --version", async () => {
+  it("prints CLI version on --version and includes --plain in help", async () => {
     const { program, out } = createTestHarness();
 
     await expect(program.parseAsync(["node", "mo-agent", "--version"])).rejects.toThrowError(
       CommanderError,
     );
     expect(out.join("\n")).toContain(CLI_VERSION);
+    expect(program.helpInformation()).toContain("--plain");
   });
 
   it("reports missing API key hint in doctor when unset", async () => {
