@@ -31,7 +31,7 @@ flowchart LR
 | :-------------------------- | :------------------------------------------------------------------------------------------------------------------------------------- | :----- |
 | **M0：工程底座**            | pnpm Workspace、严格 TS、Biome、Vitest、dependency-cruiser、Lefthook、CI、核心契约与 `doctor` 命令                                     | 已完成 |
 | **M1：最小闭环引擎**        | 原生 SSE 流式解析、OpenAI 兼容接口（优先 DeepSeek）+ MockProvider、`AgentLoop`、`read`/`edit`/`grep`/`bash`、Headless `-p` 与基础 REPL | 已完成 |
-| **M2：安全与持久化**        | 分级权限审批门控、全链路 `AbortSignal` (`Ctrl+C`)、JSONL 会话持久化 (`--resume`)、文件快照 `/undo`                                     | 计划中 |
+| **M2：安全与持久化**        | 分级权限审批门控、全链路 `AbortSignal` (`Ctrl+C`)、JSONL 会话持久化 (`--resume`)、文件快照 `/undo`                                     | 已完成 |
 | **M3：现代 TUI 体验**       | Ink 终端 UI、流式 Markdown 与代码高亮、Diff 预览确认弹窗、Slash 命令、`@file` 路径补全                                                 | 计划中 |
 | **M4：Context Engineering** | Token 预算统计、旧工具输出折叠、自动 `/compact` 压缩、`AGENTS.md` + Git 上下文注入、`tree-sitter` Repo Map                             | 计划中 |
 | **M5：生态与作品集收官**    | MCP Client、只读 Research Subagent、Coding Eval 评测报告、`VHS` 高清 Demo GIF、npm 发布                                                | 计划中 |
@@ -67,8 +67,15 @@ mo-agent -p "检查当前项目结构并总结"
 # 使用 DeepSeek Reasoner 模型并输出 NDJSON 事件流
 mo-agent -m deepseek-reasoner -p "查找 TODO 注释" --json
 
-# 进入交互式多轮终端对话（支持 /help、/clear、/exit）
+# 进入交互式多轮终端对话（支持 /help、/undo、/clear、/exit 与写/命令交互审批）
 mo-agent
+
+# 非交互模式自动放行常规写文件/命令（高危命令仍拦截）
+mo-agent --yes -p "运行 pnpm test 并修复失败用例"
+
+# 查看最近保存的会话并恢复最近一次上下文
+mo-agent sessions
+mo-agent --resume latest
 ```
 
 ## 项目文档
@@ -77,6 +84,7 @@ mo-agent
 - [系统架构设计](./docs/architecture.md)
 - [分阶段路线图 (M0–M5)](./docs/roadmap.md)
 - [ADR 0001：Workspace 拆包与事件流架构决策](./docs/adr/0001-workspace-and-event-stream-architecture.md)
+- [ADR 0002：分级权限门控与 JSONL 会话持久化决策](./docs/adr/0002-permission-gate-and-jsonl-session.md)
 
 ## 开源协议
 

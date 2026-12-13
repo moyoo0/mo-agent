@@ -57,6 +57,14 @@ export const bashTool: Tool<typeof BashInputSchema> = {
         cwd: ctx.cwd,
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          ...process.env,
+          CI: "true",
+          PAGER: "cat",
+          GIT_PAGER: "cat",
+          GIT_TERMINAL_PROMPT: "0",
+          TERM: "dumb",
+        },
       });
 
       const chunks: string[] = [];

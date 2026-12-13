@@ -1,4 +1,4 @@
-import type { AgentEvent, AgentSession } from "@mo-agent/core";
+import type { AgentEvent, AgentSession, ApprovalHandler } from "@mo-agent/core";
 
 export interface RunAgentTurnOptions {
   readonly json: boolean;
@@ -6,6 +6,7 @@ export interface RunAgentTurnOptions {
   readonly writeRaw: (chunk: string) => void;
   readonly writeErr: (line: string) => void;
   readonly signal?: AbortSignal;
+  readonly approvalHandler?: ApprovalHandler;
 }
 
 export interface RunAgentTurnResult {
@@ -52,7 +53,13 @@ export async function runAgentTurn(
   let inReasoning = false;
   let wroteStreamedChars = false;
 
-  const runOpts = options.signal !== undefined ? { signal: options.signal } : {};
+  const runOpts: { signal?: AbortSignal; approvalHandler?: ApprovalHandler } = {};
+  if (options.signal !== undefined) {
+    runOpts.signal = options.signal;
+  }
+  if (options.approvalHandler !== undefined) {
+    runOpts.approvalHandler = options.approvalHandler;
+  }
 
   for await (const event of session.run(prompt, runOpts)) {
     if (options.json) {
@@ -96,6 +103,9 @@ export async function runAgentTurn(
         options.writeErr(`▸ 工具调用: ${event.toolName}${suffix}`);
         break;
       }
+      case "tool_approval_required":
+        options.writeErr(`⚠ 需要审批: ${event.summary}`);
+        break;
       case "tool_call_end": {
         const status = event.result.ok ? "完成" : `失败: ${event.result.error}`;
         options.writeErr(`  ↳ ${event.toolName} ${status} (${event.durationMs}ms)`);
@@ -133,7 +143,6 @@ export async function runAgentTurn(
         hasError = true;
         options.writeErr(`错误 [${event.error.code}]: ${event.error.message}`);
         break;
-      case "tool_approval_required":
       case "context_compacted":
         break;
     }

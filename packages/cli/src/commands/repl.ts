@@ -1,19 +1,45 @@
+import path from "node:path";
 import { stdin as defaultStdin, stdout as defaultStdout } from "node:process";
 import readline from "node:readline/promises";
-import type { AgentSession } from "@mo-agent/core";
+import type {
+  AgentSession,
+  ApprovalDecision,
+  ApprovalHandler,
+  CheckpointManager,
+} from "@mo-agent/core";
 import { runAgentTurn } from "./runner.js";
 
 export interface StartReplOptions {
   readonly session: AgentSession;
+  readonly sessionId: string;
   readonly model: string;
   readonly cwd: string;
+  readonly checkpointManager: CheckpointManager;
+  readonly resumedMessageCount?: number;
+  readonly onClear?: () => Promise<void> | void;
   readonly writeOut: (line: string) => void;
   readonly writeRaw: (chunk: string) => void;
   readonly writeErr: (line: string) => void;
 }
 
+function parseApprovalAnswer(raw: string): ApprovalDecision {
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "y" || normalized === "yes") {
+    return "allow_once";
+  }
+  if (normalized === "a" || normalized === "always") {
+    return "allow_session";
+  }
+  return "deny";
+}
+
+function formatDisplayPath(cwd: string, absPath: string): string {
+  const rel = path.relative(cwd, absPath);
+  return rel.length > 0 && !rel.startsWith("..") ? rel : absPath;
+}
+
 /**
- * 启动 M1 极简终端交互式 REPL，支持多轮上下文保持、`Ctrl+C` 中断当前轮次及基础 Slash 命令。
+ * 启动终端交互式 REPL，支持多轮上下文、分级交互审批、`/undo` 回滚、`Ctrl+C` 中断及 Slash 命令。
  */
 export async function startRepl(options: StartReplOptions): Promise<void> {
   const rl = readline.createInterface({
@@ -31,9 +57,28 @@ export async function startRepl(options: StartReplOptions): Promise<void> {
     options.writeOut("\n输入 `/exit` 退出会话，或直接输入下一条指令。");
   };
 
+  const approvalHandler: ApprovalHandler = async (_req, signal) => {
+    try {
+      const answer = await rl.question(
+        "  允许执行？[y] 允许本次 / [a] 本会话始终允许 / [n] 拒绝 (默认 n): ",
+        { signal },
+      );
+      return parseApprovalAnswer(answer);
+    } catch {
+      return "deny";
+    }
+  };
+
   process.on("SIGINT", onSigint);
-  options.writeOut(`mo-agent 交互式会话已启动（模型: ${options.model}，目录: ${options.cwd}）`);
-  options.writeOut("输入 `/help` 查看命令，`/clear` 清空历史，`/exit` 退出。");
+  options.writeOut(
+    `mo-agent 交互式会话已启动（模型: ${options.model}，会话: ${options.sessionId}，目录: ${options.cwd}）`,
+  );
+  if (options.resumedMessageCount !== undefined && options.resumedMessageCount > 0) {
+    options.writeOut(`已从历史记录恢复 ${options.resumedMessageCount} 条消息。`);
+  }
+  options.writeOut(
+    "输入 `/help` 查看命令，`/undo` 回滚文件改动，`/clear` 清空历史，`/exit` 退出。",
+  );
 
   try {
     while (true) {
@@ -57,13 +102,33 @@ export async function startRepl(options: StartReplOptions): Promise<void> {
       if (trimmed === "/help") {
         options.writeOut("可用内置命令:");
         options.writeOut("  /help   查看帮助");
+        options.writeOut("  /undo   回滚上一轮对工作区文件的修改或创建");
         options.writeOut("  /clear  清空当前会话上下文");
         options.writeOut("  /exit   退出 mo-agent");
         continue;
       }
 
+      if (trimmed === "/undo") {
+        const res = await options.checkpointManager.undo();
+        if (!res.ok) {
+          options.writeOut(res.reason);
+          continue;
+        }
+        options.writeOut(
+          `已回滚上一轮文件修改（剩余可回滚 ${options.checkpointManager.getUndoDepth()} 步）：`,
+        );
+        for (const f of res.restoredFiles) {
+          options.writeOut(`  ↺ 恢复: ${formatDisplayPath(options.cwd, f)}`);
+        }
+        for (const f of res.deletedFiles) {
+          options.writeOut(`  ✕ 删除新建文件: ${formatDisplayPath(options.cwd, f)}`);
+        }
+        continue;
+      }
+
       if (trimmed === "/clear") {
         options.session.clear();
+        await options.onClear?.();
         options.writeOut("已清空当前会话上下文。");
         continue;
       }
@@ -76,6 +141,7 @@ export async function startRepl(options: StartReplOptions): Promise<void> {
           writeRaw: options.writeRaw,
           writeErr: options.writeErr,
           signal: activeTurnController.signal,
+          approvalHandler,
         });
       } finally {
         activeTurnController = undefined;

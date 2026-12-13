@@ -59,6 +59,19 @@ describe("bashTool", () => {
     }
   });
 
+  it("injects non-interactive PAGER and CI environment variables", async () => {
+    const cwd = await makeTempDir();
+    const res = await bashTool.execute(
+      { command: 'printf "%s|%s|%s" "$CI" "$PAGER" "$GIT_TERMINAL_PROMPT"' },
+      { cwd, signal: new AbortController().signal, logger: noopLogger },
+    );
+
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.output).toBe("true|cat|0");
+    }
+  });
+
   it("rejects with AgentError ABORTED when AbortSignal fires", async () => {
     const cwd = await makeTempDir();
     const controller = new AbortController();

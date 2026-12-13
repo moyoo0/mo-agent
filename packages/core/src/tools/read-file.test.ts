@@ -55,5 +55,16 @@ describe("readFileTool", () => {
     if (!escaped.ok) {
       expect(escaped.error).toContain("越界");
     }
+
+    const outsideDir = await makeTempDir();
+    const outsideSecret = path.join(outsideDir, "secret.txt");
+    await fs.writeFile(outsideSecret, "top-secret", "utf8");
+    await fs.symlink(outsideSecret, path.join(cwd, "escape-link.txt"));
+
+    const symlinkEscape = await readFileTool.execute({ path: "escape-link.txt" }, ctx);
+    expect(symlinkEscape.ok).toBe(false);
+    if (!symlinkEscape.ok) {
+      expect(symlinkEscape.error).toContain("符号链接越界");
+    }
   });
 });

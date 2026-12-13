@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { AgentError } from "../shared/errors.js";
-import { resolveSafePath, truncateOutput } from "./path-utils.js";
+import { resolveSafePathReal, truncateOutput } from "./path-utils.js";
 import type { Tool } from "./tool.js";
 
 const DEFAULT_MAX_RESULTS = 100;
@@ -207,7 +207,7 @@ export const grepTool: Tool<typeof GrepInputSchema> = {
     }
 
     const targetSubpath = input.path ?? ".";
-    const resolved = resolveSafePath(ctx.cwd, targetSubpath);
+    const resolved = await resolveSafePathReal(ctx.cwd, targetSubpath);
     if (!resolved.ok) {
       return {
         ok: false,
