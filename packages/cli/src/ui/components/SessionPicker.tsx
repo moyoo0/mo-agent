@@ -52,6 +52,7 @@ export interface SessionPickerProps {
   readonly currentSessionId: string;
   readonly onSelect: (sessionId: string) => void;
   readonly onCancel: () => void;
+  readonly onRegenerate?: (sessionId: string) => void;
 }
 
 function formatShortTime(iso: string): string {
@@ -79,6 +80,7 @@ export function SessionPicker({
   currentSessionId,
   onSelect,
   onCancel,
+  onRegenerate,
 }: SessionPickerProps) {
   const initialIndex = Math.max(
     0,
@@ -109,6 +111,13 @@ export function SessionPicker({
       const chosen = sessions[Math.min(selectedIdx, sessions.length - 1)];
       if (chosen !== undefined) {
         onSelect(chosen.sessionId);
+      }
+      return;
+    }
+    if (input.toLowerCase() === "r" && onRegenerate !== undefined) {
+      const chosen = sessions[Math.min(selectedIdx, sessions.length - 1)];
+      if (chosen !== undefined) {
+        onRegenerate(chosen.sessionId);
       }
     }
   });
@@ -149,7 +158,10 @@ export function SessionPicker({
         </Box>
       )}
       <Box marginTop={1}>
-        <Text dimColor>[↑/↓] 选择 [Enter] 确认切换 [Esc / q] 取消</Text>
+        <Text dimColor>
+          [↑/↓] 选择 [Enter] 确认切换{onRegenerate !== undefined ? " [r] 重算摘要" : ""} [Esc / q]
+          取消
+        </Text>
       </Box>
     </Box>
   );

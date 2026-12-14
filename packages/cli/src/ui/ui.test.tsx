@@ -142,6 +142,7 @@ describe("Ink UI components", () => {
         currentSessionId="20261214-140000-aa11bb"
         onSelect={() => {}}
         onCancel={() => {}}
+        onRegenerate={() => {}}
       />,
     );
 
@@ -150,6 +151,7 @@ describe("Ink UI components", () => {
     expect(out).toContain("(当前)");
     expect(out).toContain("6条");
     expect(out).toContain("排查认证拦截问题");
+    expect(out).toContain("[r] 重算摘要");
     expect(out).toContain("[Enter] 确认切换");
 
     const emptyOut = renderToText(

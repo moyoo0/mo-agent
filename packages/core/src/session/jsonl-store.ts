@@ -89,6 +89,7 @@ export interface SessionSummary {
   readonly updatedAt: string;
   readonly messageCount: number;
   readonly preview: string;
+  readonly hasPersistedSummary?: boolean;
 }
 
 /**
@@ -227,14 +228,22 @@ export class JsonlSessionStore {
   /**
    * 写入当前会话的一句话语义摘要，供 `/sessions` 与 `sessions` 列表快速展示。
    */
-  async appendSummary(sessionId: string, summary: string): Promise<void> {
+  async appendSummary(
+    sessionId: string,
+    summary: string,
+    options: { readonly preserveMtime?: boolean } = {},
+  ): Promise<void> {
     const filePath = this.getSessionFilePath(sessionId);
+    const prevStats = options.preserveMtime === true ? await fs.stat(filePath) : undefined;
     const line = JSON.stringify({
       type: "summary",
       timestamp: new Date().toISOString(),
       summary,
     });
     await fs.appendFile(filePath, `${line}\n`, "utf8");
+    if (prevStats !== undefined) {
+      await fs.utimes(filePath, prevStats.atime, prevStats.mtime);
+    }
   }
 
   async load(sessionId: string): Promise<LoadedSession> {
@@ -334,10 +343,10 @@ export class JsonlSessionStore {
         const filePath = this.getSessionFilePath(sessionId);
         const [loaded, stats] = await Promise.all([this.load(sessionId), fs.stat(filePath)]);
         const persistedSummary = loaded.summary?.trim();
-        const preview =
-          persistedSummary !== undefined && persistedSummary.length > 0
-            ? persistedSummary
-            : deriveSessionSummary(loaded.messages, 80);
+        const hasPersistedSummary = persistedSummary !== undefined && persistedSummary.length > 0;
+        const preview = hasPersistedSummary
+          ? persistedSummary
+          : deriveSessionSummary(loaded.messages, 80);
 
         summaries.push({
           sessionId: loaded.meta.sessionId,
@@ -348,6 +357,7 @@ export class JsonlSessionStore {
           updatedAt: stats.mtime.toISOString(),
           messageCount: loaded.messages.length,
           preview,
+          hasPersistedSummary,
         });
       } catch {
         // 列表展示时跳过损坏或非标准格式的残留文件，避免阻塞恢复其它正常会话。

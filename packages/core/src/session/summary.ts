@@ -3,7 +3,8 @@ import type { ChatMessage, LLMProvider } from "../providers/provider.js";
 
 const COMPACT_HEADER = "[会话历史压缩摘要]";
 const GREETING_PATTERN =
-  /^(?:你好|您好|hi|hello|hey|在吗|在不在|哈喽|早|晚上好|测试|test)[!！。.,，?？~\s]*$/i;
+  /^(?:你好|您好|nihao|zaima|hi|hello|hey|在吗|在不在|哈喽|早|晚上好|测试|test)[!！。.,，?？~\s]*$/i;
+const SLASH_COMMAND_TEXT_PATTERN = /^\/[a-z0-9_-]+(?:\s+.*)?$/i;
 const SUMMARY_SYSTEM_PROMPT = [
   "你是会话摘要助手。请根据下方编程对话记录，用一句话（12~28 个汉字）概括整个会话的核心主题与主要成果。",
   "要求：直接输出这一句话，不要加前缀（如“摘要：”）、编号、引号或换行。",
@@ -108,7 +109,9 @@ export function deriveSessionSummary(messages: readonly ChatMessage[], maxChars 
       : "(无对话内容)";
   }
 
-  const substantive = rawUserTexts.filter((text) => !GREETING_PATTERN.test(text));
+  const substantive = rawUserTexts.filter(
+    (text) => !GREETING_PATTERN.test(text) && !SLASH_COMMAND_TEXT_PATTERN.test(text),
+  );
   const candidates = substantive.length > 0 ? substantive : rawUserTexts;
 
   const first = candidates[0] ?? "";

@@ -126,10 +126,12 @@ describe("JsonlSessionStore", () => {
     // 无显式 summary 时应跳过寒暄并提取有效诉求
     let list = await store.list();
     expect(list[0]?.preview).toBe("排查单测超时问题");
+    expect(list[0]?.hasPersistedSummary).toBe(false);
 
     await store.appendSummary("s-sum", "定位并修复 Vitest 单测超时问题");
     list = await store.list();
     expect(list[0]?.preview).toBe("定位并修复 Vitest 单测超时问题");
+    expect(list[0]?.hasPersistedSummary).toBe(true);
 
     await store.appendClear("s-sum");
     const afterClear = await store.load("s-sum");

@@ -296,7 +296,36 @@ export function createProgram(io: CliIO = {}): Command {
     const isInteractive = opts.prompt === undefined;
     let summarizedAtCount = initialMessages?.length ?? 0;
     let summaryInFlight = false;
+    let backfillInFlight = false;
     let sessionRef: AgentSession | undefined;
+
+    const generateAndSaveSummary = async (
+      targetId: string,
+      messages: readonly ChatMessage[],
+      modelName: string,
+      preserveMtime: boolean,
+    ): Promise<boolean> => {
+      if (messages.length < 2) {
+        return false;
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10_000);
+      try {
+        const summary = await generateSessionSummary({
+          provider,
+          model: modelName,
+          messages,
+          signal: controller.signal,
+        });
+        if (summary.trim().length > 0) {
+          await store.appendSummary(targetId, summary, { preserveMtime });
+          return true;
+        }
+        return false;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
 
     const triggerSummaryRefresh = (force = false) => {
       if (!isInteractive || !saveEnabled || !sessionCreated || summaryInFlight) {
@@ -316,18 +345,9 @@ export function createProgram(io: CliIO = {}): Command {
 
       const targetSessionId = sessionId;
       summaryInFlight = true;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10_000);
-
-      void generateSessionSummary({
-        provider,
-        model: activeSession.getModel(),
-        messages: msgs,
-        signal: controller.signal,
-      })
-        .then(async (summary) => {
-          if (sessionId === targetSessionId && summary.trim().length > 0) {
-            await store.appendSummary(targetSessionId, summary);
+      void generateAndSaveSummary(targetSessionId, msgs, activeSession.getModel(), false)
+        .then((saved) => {
+          if (saved && sessionId === targetSessionId) {
             summarizedAtCount = msgs.length;
           }
         })
@@ -335,7 +355,6 @@ export function createProgram(io: CliIO = {}): Command {
           // 后台摘要生成失败时静默降级为启发式规则，不阻塞主交互
         })
         .finally(() => {
-          clearTimeout(timer);
           summaryInFlight = false;
         });
     };
@@ -430,6 +449,45 @@ export function createProgram(io: CliIO = {}): Command {
         return loaded;
       },
       refreshSummary: triggerSummaryRefresh,
+      backfillMissingSummaries: (sessions, onUpdated) => {
+        if (!isInteractive || backfillInFlight) {
+          return;
+        }
+        const targets = sessions
+          .filter((s) => s.hasPersistedSummary !== true && s.messageCount >= 2)
+          .slice(0, 5);
+        if (targets.length === 0) {
+          return;
+        }
+        backfillInFlight = true;
+        const modelName = session.getModel();
+        void (async () => {
+          for (const item of targets) {
+            try {
+              const loaded = await store.load(item.sessionId);
+              const saved = await generateAndSaveSummary(
+                item.sessionId,
+                loaded.messages,
+                modelName,
+                true,
+              );
+              if (saved) {
+                const updatedList = await store.list(12);
+                onUpdated(updatedList);
+              }
+            } catch {
+              // 单条补全失败不影响其余历史会话补全
+            }
+          }
+        })().finally(() => {
+          backfillInFlight = false;
+        });
+      },
+      regenerateSummary: async (targetSessionId) => {
+        const loaded = await store.load(targetSessionId);
+        await generateAndSaveSummary(targetSessionId, loaded.messages, session.getModel(), true);
+        return store.list(12);
+      },
     };
 
     if (opts.plain !== true && interactiveTty) {

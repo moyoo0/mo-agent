@@ -244,6 +244,9 @@ export function App({
         }
         const list = await sessionSwitcher.listSessions(12);
         setSessionPickerItems(list);
+        sessionSwitcher.backfillMissingSummaries?.(list, (updatedList) => {
+          setSessionPickerItems((prev) => (prev !== undefined ? updatedList : undefined));
+        });
         return;
       }
 
@@ -633,6 +636,20 @@ export function App({
           onCancel={() => {
             setSessionPickerItems(undefined);
           }}
+          {...(sessionSwitcher?.regenerateSummary !== undefined
+            ? {
+                onRegenerate: (targetId: string) => {
+                  void sessionSwitcher
+                    .regenerateSummary?.(targetId)
+                    .then((updatedList) => {
+                      setSessionPickerItems((prev) =>
+                        prev !== undefined ? updatedList : undefined,
+                      );
+                    })
+                    .catch(() => {});
+                },
+              }
+            : {})}
         />
       )}
 

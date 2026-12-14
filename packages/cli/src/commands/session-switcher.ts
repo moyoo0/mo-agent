@@ -7,4 +7,9 @@ export interface SessionSwitcher {
   listSessions(limit?: number): Promise<readonly SessionSummary[]>;
   switchSession(targetSessionId: string): Promise<LoadedSession>;
   refreshSummary?: (force?: boolean) => void;
+  backfillMissingSummaries?: (
+    sessions: readonly SessionSummary[],
+    onUpdated: (nextList: readonly SessionSummary[]) => void,
+  ) => void;
+  regenerateSummary?: (targetSessionId: string) => Promise<readonly SessionSummary[]>;
 }

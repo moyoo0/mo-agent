@@ -4,13 +4,29 @@ import type { ChatMessage } from "../providers/provider.js";
 import { deriveSessionSummary, generateSessionSummary } from "./summary.js";
 
 describe("session summary", () => {
-  it("skips pure greetings when substantive user messages follow", () => {
+  it("skips greetings, pinyin greetings, and stray slash commands when substantive user messages follow", () => {
     const messages: ChatMessage[] = [
       { role: "user", content: "你好！" },
       { role: "assistant", content: "你好，请问需要什么帮助？" },
       { role: "user", content: "帮我排查登录鉴权 Token 失效的问题" },
     ];
     expect(deriveSessionSummary(messages)).toBe("帮我排查登录鉴权 Token 失效的问题");
+
+    expect(
+      deriveSessionSummary([
+        { role: "user", content: "nihao" },
+        { role: "assistant", content: "你好！" },
+        { role: "user", content: "你现在是什么模型" },
+      ]),
+    ).toBe("你现在是什么模型");
+
+    expect(
+      deriveSessionSummary([
+        { role: "user", content: "/sessions" },
+        { role: "assistant", content: "已收到" },
+        { role: "user", content: "在当前目录下新建一个txt文件" },
+      ]),
+    ).toBe("在当前目录下新建一个txt文件");
   });
 
   it("extracts goal from compacted summary messages and combines multi-turn topics with files", () => {
