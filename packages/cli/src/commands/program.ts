@@ -11,6 +11,7 @@ import {
   createBuiltinToolRegistry,
   formatProjectContext,
   generateSessionId,
+  generateSessionSummary,
   getDefaultConfigPath,
   getDefaultSessionsDir,
   JsonlSessionStore,
@@ -292,6 +293,53 @@ export function createProgram(io: CliIO = {}): Command {
       }
     };
 
+    const isInteractive = opts.prompt === undefined;
+    let summarizedAtCount = initialMessages?.length ?? 0;
+    let summaryInFlight = false;
+    let sessionRef: AgentSession | undefined;
+
+    const triggerSummaryRefresh = (force = false) => {
+      if (!isInteractive || !saveEnabled || !sessionCreated || summaryInFlight) {
+        return;
+      }
+      const activeSession = sessionRef;
+      if (activeSession === undefined) {
+        return;
+      }
+      const msgs = activeSession.getMessages();
+      if (msgs.length < 2) {
+        return;
+      }
+      if (!force && summarizedAtCount > 0 && msgs.length - summarizedAtCount < 6) {
+        return;
+      }
+
+      const targetSessionId = sessionId;
+      summaryInFlight = true;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10_000);
+
+      void generateSessionSummary({
+        provider,
+        model: activeSession.getModel(),
+        messages: msgs,
+        signal: controller.signal,
+      })
+        .then(async (summary) => {
+          if (sessionId === targetSessionId && summary.trim().length > 0) {
+            await store.appendSummary(targetSessionId, summary);
+            summarizedAtCount = msgs.length;
+          }
+        })
+        .catch(() => {
+          // 后台摘要生成失败时静默降级为启发式规则，不阻塞主交互
+        })
+        .finally(() => {
+          clearTimeout(timer);
+          summaryInFlight = false;
+        });
+    };
+
     const onMessage = saveEnabled
       ? async (msg: ChatMessage) => {
           await ensureSessionCreated();
@@ -303,6 +351,7 @@ export function createProgram(io: CliIO = {}): Command {
       ? async (messages: readonly ChatMessage[]) => {
           await ensureSessionCreated();
           await store.appendCompact(sessionId, messages);
+          triggerSummaryRefresh(true);
         }
       : undefined;
 
@@ -332,6 +381,7 @@ export function createProgram(io: CliIO = {}): Command {
       ...(onCompact !== undefined ? { onCompact } : {}),
       ...(io.approvalHandler !== undefined ? { approvalHandler: io.approvalHandler } : {}),
     });
+    sessionRef = session;
 
     if (opts.prompt !== undefined) {
       const result = await runAgentTurn(session, opts.prompt, {
@@ -351,6 +401,7 @@ export function createProgram(io: CliIO = {}): Command {
     const clearHandler = saveEnabled
       ? {
           onClear: async () => {
+            summarizedAtCount = 0;
             if (sessionCreated) {
               await store.appendClear(sessionId);
             }
@@ -373,10 +424,12 @@ export function createProgram(io: CliIO = {}): Command {
         const loaded = await store.load(resolvedId);
         sessionId = loaded.meta.sessionId;
         sessionCreated = true;
+        summarizedAtCount = loaded.messages.length;
         session.replaceMessages(loaded.messages);
         checkpointManager.clear();
         return loaded;
       },
+      refreshSummary: triggerSummaryRefresh,
     };
 
     if (opts.plain !== true && interactiveTty) {

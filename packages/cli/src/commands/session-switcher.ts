@@ -6,4 +6,5 @@ import type { LoadedSession, SessionSummary } from "@mo-agent/core";
 export interface SessionSwitcher {
   listSessions(limit?: number): Promise<readonly SessionSummary[]>;
   switchSession(targetSessionId: string): Promise<LoadedSession>;
+  refreshSummary?: (force?: boolean) => void;
 }

@@ -5,6 +5,7 @@ import path from "node:path";
 import { z } from "zod";
 import type { ChatMessage, ToolCall } from "../providers/provider.js";
 import { AgentError } from "../shared/errors.js";
+import { deriveSessionSummary } from "./summary.js";
 
 const SESSION_ID_REGEX = /^[A-Za-z0-9_-]+$/;
 
@@ -50,11 +51,18 @@ const SessionCompactRecordSchema = z.object({
   messages: z.array(ChatMessageSchema),
 });
 
+const SessionSummaryRecordSchema = z.object({
+  type: z.literal("summary"),
+  timestamp: z.string(),
+  summary: z.string(),
+});
+
 const SessionRecordSchema = z.discriminatedUnion("type", [
   SessionMetaRecordSchema,
   SessionMessageRecordSchema,
   SessionClearRecordSchema,
   SessionCompactRecordSchema,
+  SessionSummaryRecordSchema,
 ]);
 
 export interface SessionMeta {
@@ -69,6 +77,7 @@ export interface SessionMeta {
 export interface LoadedSession {
   readonly meta: SessionMeta;
   readonly messages: readonly ChatMessage[];
+  readonly summary?: string;
 }
 
 export interface SessionSummary {
@@ -215,6 +224,19 @@ export class JsonlSessionStore {
     await fs.appendFile(filePath, `${line}\n`, "utf8");
   }
 
+  /**
+   * 写入当前会话的一句话语义摘要，供 `/sessions` 与 `sessions` 列表快速展示。
+   */
+  async appendSummary(sessionId: string, summary: string): Promise<void> {
+    const filePath = this.getSessionFilePath(sessionId);
+    const line = JSON.stringify({
+      type: "summary",
+      timestamp: new Date().toISOString(),
+      summary,
+    });
+    await fs.appendFile(filePath, `${line}\n`, "utf8");
+  }
+
   async load(sessionId: string): Promise<LoadedSession> {
     const filePath = this.getSessionFilePath(sessionId);
     let raw: string;
@@ -231,6 +253,7 @@ export class JsonlSessionStore {
     const lines = raw.split(/\r?\n/).filter((line) => line.trim().length > 0);
     let meta: SessionMeta | undefined;
     let messages: ChatMessage[] = [];
+    let summary: string | undefined;
 
     for (let i = 0; i < lines.length; i += 1) {
       const lineText = lines[i] ?? "";
@@ -264,8 +287,11 @@ export class JsonlSessionStore {
         };
       } else if (record.type === "clear") {
         messages = [];
+        summary = undefined;
       } else if (record.type === "compact") {
         messages = record.messages.map(normalizeChatMessage);
+      } else if (record.type === "summary") {
+        summary = record.summary;
       } else {
         messages.push(normalizeChatMessage(record.message));
       }
@@ -275,7 +301,11 @@ export class JsonlSessionStore {
       throw new AgentError("CONFIG_INVALID", `会话文件缺少 meta 元信息 (${sessionId})`);
     }
 
-    return { meta, messages };
+    return {
+      meta,
+      messages,
+      ...(summary !== undefined ? { summary } : {}),
+    };
   }
 
   async list(limit = 20): Promise<readonly SessionSummary[]> {
@@ -303,9 +333,11 @@ export class JsonlSessionStore {
       try {
         const filePath = this.getSessionFilePath(sessionId);
         const [loaded, stats] = await Promise.all([this.load(sessionId), fs.stat(filePath)]);
-        const firstUser = loaded.messages.find((m) => m.role === "user");
-        const rawPreview = firstUser?.content.replace(/\s+/g, " ").trim() ?? "(无对话内容)";
-        const preview = rawPreview.length > 80 ? `${rawPreview.slice(0, 77)}...` : rawPreview;
+        const persistedSummary = loaded.summary?.trim();
+        const preview =
+          persistedSummary !== undefined && persistedSummary.length > 0
+            ? persistedSummary
+            : deriveSessionSummary(loaded.messages, 80);
 
         summaries.push({
           sessionId: loaded.meta.sessionId,

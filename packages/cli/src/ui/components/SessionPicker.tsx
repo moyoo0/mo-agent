@@ -63,7 +63,7 @@ function formatShortTime(iso: string): string {
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-function truncatePreview(text: string, maxChars = 42): string {
+function truncatePreview(text: string, maxChars = 48): string {
   const singleLine = text.replace(/\s+/g, " ").trim();
   if (singleLine.length <= maxChars) {
     return singleLine;

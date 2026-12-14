@@ -518,12 +518,22 @@ export function App({
         setPendingApproval(undefined);
         setIsBusy(false);
         refreshContextRatio();
+        sessionSwitcher?.refreshSummary?.();
         if (modifiedFiles) {
           refreshFiles();
         }
       }
     },
-    [cwd, handleSlashCommand, nextId, pushEntry, refreshContextRatio, refreshFiles, session],
+    [
+      cwd,
+      handleSlashCommand,
+      nextId,
+      pushEntry,
+      refreshContextRatio,
+      refreshFiles,
+      session,
+      sessionSwitcher,
+    ],
   );
 
   return (

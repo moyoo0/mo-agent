@@ -88,6 +88,11 @@ export {
   type SessionSummary,
 } from "./session/jsonl-store.js";
 export {
+  deriveSessionSummary,
+  type GenerateSessionSummaryOptions,
+  generateSessionSummary,
+} from "./session/summary.js";
+export {
   getDefaultConfigPath,
   loadConfig,
   type MoAgentConfig,

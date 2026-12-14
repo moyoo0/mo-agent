@@ -108,4 +108,33 @@ describe("JsonlSessionStore", () => {
       "/tmp/xdg-data/mo-agent/sessions",
     );
   });
+
+  it("prefers persisted summary in list(), clears it on clear, and falls back to derived summary", async () => {
+    const dir = await makeTempDir();
+    const store = new JsonlSessionStore(dir);
+
+    await store.create({
+      sessionId: "s-sum",
+      cwd: "/tmp/proj",
+      model: "glm-5",
+      provider: "anthropic",
+    });
+    await store.appendMessage("s-sum", { role: "user", content: "你好" });
+    await store.appendMessage("s-sum", { role: "assistant", content: "你好！" });
+    await store.appendMessage("s-sum", { role: "user", content: "排查单测超时问题" });
+
+    // 无显式 summary 时应跳过寒暄并提取有效诉求
+    let list = await store.list();
+    expect(list[0]?.preview).toBe("排查单测超时问题");
+
+    await store.appendSummary("s-sum", "定位并修复 Vitest 单测超时问题");
+    list = await store.list();
+    expect(list[0]?.preview).toBe("定位并修复 Vitest 单测超时问题");
+
+    await store.appendClear("s-sum");
+    const afterClear = await store.load("s-sum");
+    expect(afterClear.summary).toBeUndefined();
+    list = await store.list();
+    expect(list[0]?.preview).toBe("(无对话内容)");
+  });
 });

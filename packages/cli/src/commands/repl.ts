@@ -272,6 +272,7 @@ export async function startRepl(options: StartReplOptions): Promise<void> {
         for (const u of res.usages) {
           cumulativeUsage = addUsage(cumulativeUsage, u);
         }
+        options.sessionSwitcher?.refreshSummary?.();
       } finally {
         activeTurnController = undefined;
       }
