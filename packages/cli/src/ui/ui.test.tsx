@@ -10,13 +10,13 @@ import { ToolCard } from "./components/ToolCard.js";
 import { EMPTY_USAGE } from "./cost.js";
 import { getRecommendedModels } from "./models.js";
 
-function renderToText(element: ReactNode): string {
+function renderToText(element: ReactNode, columns = 100): string {
   const stream = new PassThrough() as PassThrough & {
     columns: number;
     rows: number;
     isTTY: boolean;
   };
-  stream.columns = 100;
+  stream.columns = columns;
   stream.rows = 30;
   stream.isTTY = false;
 
@@ -163,5 +163,47 @@ describe("Ink UI components", () => {
       />,
     );
     expect(emptyOut).toContain("暂无已保存的历史会话");
+  });
+
+  it("keeps each SessionPicker entry on a single aligned row in narrow terminals with long CJK summaries", () => {
+    const out = renderToText(
+      <SessionPicker
+        sessions={[
+          {
+            sessionId: "20261213-220019-ae57a5",
+            cwd: "/tmp/proj",
+            model: "glm-5",
+            provider: "anthropic",
+            createdAt: "2026-12-13T14:00:00.000Z",
+            updatedAt: "2026-12-13T14:00:00.000Z",
+            messageCount: 5,
+            preview:
+              "介绍了mo-agent代码助手在AeroSimWorkbench仓库中的读改代码、执行命令和自动测试能力并给出详细例子",
+          },
+          {
+            sessionId: "20261213-161407-33b696",
+            cwd: "/tmp/proj",
+            model: "glm-5",
+            provider: "anthropic",
+            createdAt: "2026-12-13T08:14:00.000Z",
+            updatedAt: "2026-12-13T08:17:00.000Z",
+            messageCount: 12,
+            preview: "用户误用斜杠命令后，查询了目录结构并在当前目录创建了 notes.txt 文件。",
+          },
+        ]}
+        currentSessionId="20261213-220019-ae57a5"
+        onSelect={() => {}}
+        onCancel={() => {}}
+      />,
+      90,
+    );
+
+    const lines = out.split(/\r?\n/);
+    const row1 = lines.find((line) => line.includes("20261213-220019-ae57a5")) ?? "";
+    const row2 = lines.find((line) => line.includes("20261213-161407-33b696")) ?? "";
+    expect(row1).toContain("[glm-5]");
+    expect(row1).toContain(" 5条 ");
+    expect(row2).toContain("[glm-5]");
+    expect(row2).toContain("12条 ");
   });
 });

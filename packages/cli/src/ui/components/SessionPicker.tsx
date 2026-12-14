@@ -1,5 +1,5 @@
 import type { LoadedSession, SessionSummary } from "@mo-agent/core";
-import { Box, Text, useInput } from "ink";
+import { Box, Text, useInput, useStdout } from "ink";
 import { useState } from "react";
 import { THEME } from "../../theme/tokens.js";
 
@@ -64,12 +64,54 @@ function formatShortTime(iso: string): string {
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-function truncatePreview(text: string, maxChars = 48): string {
+function charDisplayWidth(codePoint: number): number {
+  if (
+    (codePoint >= 0x1100 && codePoint <= 0x115f) ||
+    (codePoint >= 0x2e80 && codePoint <= 0x9fff) ||
+    (codePoint >= 0xac00 && codePoint <= 0xd7af) ||
+    (codePoint >= 0xf900 && codePoint <= 0xfaff) ||
+    (codePoint >= 0xfe10 && codePoint <= 0xfe6f) ||
+    (codePoint >= 0xff00 && codePoint <= 0xff60) ||
+    (codePoint >= 0xffe0 && codePoint <= 0xffe6) ||
+    codePoint >= 0x1f300
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+function stringDisplayWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) {
+    width += charDisplayWidth(ch.codePointAt(0) ?? 0);
+  }
+  return width;
+}
+
+function truncateByDisplayWidth(text: string, maxCols: number): string {
   const singleLine = text.replace(/\s+/g, " ").trim();
-  if (singleLine.length <= maxChars) {
+  if (maxCols <= 0) {
+    return "";
+  }
+  if (stringDisplayWidth(singleLine) <= maxCols) {
     return singleLine;
   }
-  return `${singleLine.slice(0, maxChars - 3)}...`;
+  if (maxCols <= 3) {
+    return ".".repeat(maxCols);
+  }
+
+  let acc = "";
+  let used = 0;
+  const limit = maxCols - 3;
+  for (const ch of singleLine) {
+    const w = charDisplayWidth(ch.codePointAt(0) ?? 0);
+    if (used + w > limit) {
+      break;
+    }
+    acc += ch;
+    used += w;
+  }
+  return `${acc}...`;
 }
 
 /**
@@ -82,6 +124,12 @@ export function SessionPicker({
   onCancel,
   onRegenerate,
 }: SessionPickerProps) {
+  const { stdout } = useStdout();
+  const columns =
+    "columns" in stdout && typeof stdout.columns === "number" && stdout.columns > 0
+      ? stdout.columns
+      : 100;
+
   const initialIndex = Math.max(
     0,
     sessions.findIndex((s) => s.sessionId === currentSessionId),
@@ -142,16 +190,33 @@ export function SessionPicker({
           {sessions.map((item, idx) => {
             const active = idx === Math.min(selectedIdx, sessions.length - 1);
             const isCurrent = item.sessionId === currentSessionId;
+            const timeText = formatShortTime(item.updatedAt);
+            const countText = `${String(item.messageCount).padStart(2, " ")}条`;
+            const modelTag = `[${item.model}]`;
+            const currentTag = isCurrent ? " (当前)" : "";
+            const leftPlain = `${active ? "›" : " "} ${item.sessionId}${currentTag} ${modelTag} ${countText} ${timeText} `;
+            // 外框边框+paddingX(4列) 与两侧引号(2列)预留出来后，计算右侧摘要可用显示列宽
+            const previewBudget = Math.max(12, columns - 4 - stringDisplayWidth(leftPlain) - 2);
+            const previewText = truncateByDisplayWidth(item.preview, previewBudget);
+
             return (
-              <Box key={item.sessionId} gap={1}>
-                <Text bold={active} {...(active ? { color: THEME.brand } : {})}>
-                  {active ? "›" : " "} {item.sessionId}
-                </Text>
-                {isCurrent && <Text color={THEME.success}>(当前)</Text>}
-                <Text color={THEME.accent}>[{item.model}]</Text>
-                <Text dimColor>{item.messageCount}条</Text>
-                <Text dimColor>{formatShortTime(item.updatedAt)}</Text>
-                <Text dimColor>"{truncatePreview(item.preview)}"</Text>
+              <Box key={item.sessionId} flexDirection="row">
+                <Box flexShrink={0}>
+                  <Text bold={active} {...(active ? { color: THEME.brand } : {})}>
+                    {active ? "›" : " "} {item.sessionId}
+                  </Text>
+                  {isCurrent && <Text color={THEME.success}> (当前)</Text>}
+                  <Text color={THEME.accent}> {modelTag}</Text>
+                  <Text dimColor>
+                    {" "}
+                    {countText} {timeText}{" "}
+                  </Text>
+                </Box>
+                <Box flexGrow={1} flexShrink={1}>
+                  <Text dimColor wrap="truncate-end">
+                    "{previewText}"
+                  </Text>
+                </Box>
               </Box>
             );
           })}
