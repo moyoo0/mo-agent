@@ -3,16 +3,21 @@ import {
   AgentSession,
   AnthropicProvider,
   type ApprovalHandler,
+  buildDefaultSystemPrompt,
+  buildRepoMap,
   type ChatMessage,
   CheckpointManager,
   CORE_VERSION,
   createBuiltinToolRegistry,
+  formatProjectContext,
   generateSessionId,
+  generateSessionSummary,
   getDefaultConfigPath,
   getDefaultSessionsDir,
   JsonlSessionStore,
   type LLMProvider,
   loadConfig,
+  loadProjectContext,
   type MoAgentConfig,
   type MoAgentConfigInput,
   OpenAICompatibleProvider,
@@ -24,6 +29,7 @@ import { Command } from "commander";
 import { startTui } from "../ui/start-tui.js";
 import { startRepl } from "./repl.js";
 import { runAgentTurn } from "./runner.js";
+import type { SessionSwitcher } from "./session-switcher.js";
 
 export const CLI_VERSION = "0.0.1";
 
@@ -50,6 +56,7 @@ interface RootOptions {
   readonly yes?: boolean;
   readonly resume?: string;
   readonly save?: boolean;
+  readonly context?: boolean;
   readonly plain?: boolean;
 }
 
@@ -145,6 +152,7 @@ export function createProgram(io: CliIO = {}): Command {
     .option("-y, --yes", "自动放行常规写文件/命令操作（高危命令仍拦截）")
     .option("--resume <sessionId>", "恢复历史会话（支持传 latest 恢复最近一次会话）")
     .option("--no-save", "本次运行不保存 JSONL 会话记录")
+    .option("--no-context", "禁用项目上下文（AGENTS.md / git / Repo Map）自动注入")
     .option("--plain", "强制使用纯文本 REPL，禁用 Ink 现代终端界面")
     .option("--json", "输出机器可读的 NDJSON 事件流");
 
@@ -273,33 +281,126 @@ export function createProgram(io: CliIO = {}): Command {
     });
     const checkpointManager = new CheckpointManager();
 
+    const ensureSessionCreated = async () => {
+      if (!sessionCreated) {
+        await store.create({
+          sessionId,
+          cwd,
+          model: cfg.model,
+          provider: cfg.provider,
+        });
+        sessionCreated = true;
+      }
+    };
+
+    const isInteractive = opts.prompt === undefined;
+    let summarizedAtCount = initialMessages?.length ?? 0;
+    let summaryInFlight = false;
+    let backfillInFlight = false;
+    let sessionRef: AgentSession | undefined;
+
+    const generateAndSaveSummary = async (
+      targetId: string,
+      messages: readonly ChatMessage[],
+      modelName: string,
+      preserveMtime: boolean,
+    ): Promise<boolean> => {
+      if (messages.length < 2) {
+        return false;
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10_000);
+      try {
+        const summary = await generateSessionSummary({
+          provider,
+          model: modelName,
+          messages,
+          signal: controller.signal,
+        });
+        if (summary.trim().length > 0) {
+          await store.appendSummary(targetId, summary, { preserveMtime });
+          return true;
+        }
+        return false;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const triggerSummaryRefresh = (force = false) => {
+      if (!isInteractive || !saveEnabled || !sessionCreated || summaryInFlight) {
+        return;
+      }
+      const activeSession = sessionRef;
+      if (activeSession === undefined) {
+        return;
+      }
+      const msgs = activeSession.getMessages();
+      if (msgs.length < 2) {
+        return;
+      }
+      if (!force && summarizedAtCount > 0 && msgs.length - summarizedAtCount < 6) {
+        return;
+      }
+
+      const targetSessionId = sessionId;
+      summaryInFlight = true;
+      void generateAndSaveSummary(targetSessionId, msgs, activeSession.getModel(), false)
+        .then((saved) => {
+          if (saved && sessionId === targetSessionId) {
+            summarizedAtCount = msgs.length;
+          }
+        })
+        .catch(() => {
+          // 后台摘要生成失败时静默降级为启发式规则，不阻塞主交互
+        })
+        .finally(() => {
+          summaryInFlight = false;
+        });
+    };
+
     const onMessage = saveEnabled
       ? async (msg: ChatMessage) => {
-          if (!sessionCreated) {
-            await store.create({
-              sessionId,
-              cwd,
-              model: cfg.model,
-              provider: cfg.provider,
-            });
-            sessionCreated = true;
-          }
+          await ensureSessionCreated();
           await store.appendMessage(sessionId, msg);
         }
       : undefined;
+
+    const onCompact = saveEnabled
+      ? async (messages: readonly ChatMessage[]) => {
+          await ensureSessionCreated();
+          await store.appendCompact(sessionId, messages);
+          triggerSummaryRefresh(true);
+        }
+      : undefined;
+
+    let systemPrompt: string;
+    if (opts.context !== false) {
+      const [projectCtx, repoMap] = await Promise.all([loadProjectContext(cwd), buildRepoMap(cwd)]);
+      const formattedCtx = formatProjectContext(projectCtx);
+      systemPrompt = buildDefaultSystemPrompt(cwd, {
+        ...(formattedCtx.length > 0 ? { projectContext: formattedCtx } : {}),
+        ...(repoMap.length > 0 ? { repoMap } : {}),
+      });
+    } else {
+      systemPrompt = buildDefaultSystemPrompt(cwd);
+    }
 
     const session = new AgentSession({
       provider,
       tools: createBuiltinToolRegistry(),
       model: cfg.model,
       cwd,
+      systemPrompt,
       maxTurns: cfg.maxTurns,
       permissionManager,
       checkpointManager,
       ...(initialMessages !== undefined ? { initialMessages } : {}),
       ...(onMessage !== undefined ? { onMessage } : {}),
+      ...(onCompact !== undefined ? { onCompact } : {}),
       ...(io.approvalHandler !== undefined ? { approvalHandler: io.approvalHandler } : {}),
     });
+    sessionRef = session;
 
     if (opts.prompt !== undefined) {
       const result = await runAgentTurn(session, opts.prompt, {
@@ -319,12 +420,75 @@ export function createProgram(io: CliIO = {}): Command {
     const clearHandler = saveEnabled
       ? {
           onClear: async () => {
+            summarizedAtCount = 0;
             if (sessionCreated) {
               await store.appendClear(sessionId);
             }
           },
         }
       : {};
+
+    const sessionSwitcher: SessionSwitcher = {
+      listSessions: (limit = 15) => store.list(limit),
+      switchSession: async (targetSessionId: string) => {
+        let resolvedId = targetSessionId.trim();
+        if (resolvedId === "latest") {
+          const recent = await store.list(1);
+          const latest = recent[0];
+          if (latest === undefined) {
+            throw new AgentError("CONFIG_INVALID", "未找到可恢复的历史会话");
+          }
+          resolvedId = latest.sessionId;
+        }
+        const loaded = await store.load(resolvedId);
+        sessionId = loaded.meta.sessionId;
+        sessionCreated = true;
+        summarizedAtCount = loaded.messages.length;
+        session.replaceMessages(loaded.messages);
+        checkpointManager.clear();
+        return loaded;
+      },
+      refreshSummary: triggerSummaryRefresh,
+      backfillMissingSummaries: (sessions, onUpdated) => {
+        if (!isInteractive || backfillInFlight) {
+          return;
+        }
+        const targets = sessions
+          .filter((s) => s.hasPersistedSummary !== true && s.messageCount >= 2)
+          .slice(0, 5);
+        if (targets.length === 0) {
+          return;
+        }
+        backfillInFlight = true;
+        const modelName = session.getModel();
+        void (async () => {
+          for (const item of targets) {
+            try {
+              const loaded = await store.load(item.sessionId);
+              const saved = await generateAndSaveSummary(
+                item.sessionId,
+                loaded.messages,
+                modelName,
+                true,
+              );
+              if (saved) {
+                const updatedList = await store.list(12);
+                onUpdated(updatedList);
+              }
+            } catch {
+              // 单条补全失败不影响其余历史会话补全
+            }
+          }
+        })().finally(() => {
+          backfillInFlight = false;
+        });
+      },
+      regenerateSummary: async (targetSessionId) => {
+        const loaded = await store.load(targetSessionId);
+        await generateAndSaveSummary(targetSessionId, loaded.messages, session.getModel(), true);
+        return store.list(12);
+      },
+    };
 
     if (opts.plain !== true && interactiveTty) {
       await startTui({
@@ -336,6 +500,7 @@ export function createProgram(io: CliIO = {}): Command {
         cwd,
         checkpointManager,
         autoApprove: opts.yes === true,
+        sessionSwitcher,
         ...(initialMessages !== undefined ? { resumedMessageCount: initialMessages.length } : {}),
         ...clearHandler,
       });
@@ -350,6 +515,7 @@ export function createProgram(io: CliIO = {}): Command {
       model: cfg.model,
       cwd,
       checkpointManager,
+      sessionSwitcher,
       ...(initialMessages !== undefined ? { resumedMessageCount: initialMessages.length } : {}),
       ...clearHandler,
       writeOut,

@@ -256,4 +256,35 @@ describe("mo-agent CLI", () => {
     const parsed = out.map((line) => JSON.parse(line) as { type: string });
     expect(parsed.map((e) => e.type)).toEqual(["turn_start", "text_delta", "turn_end"]);
   });
+
+  it("injects AGENTS.md and repo map into systemPrompt by default and skips them with --no-context", async () => {
+    const cwd = await makeTempDir();
+    await fs.writeFile(path.join(cwd, "AGENTS.md"), "项目规范：禁止使用 console.log", "utf8");
+    await fs.mkdir(path.join(cwd, "src"), { recursive: true });
+    await fs.writeFile(path.join(cwd, "src/main.ts"), "export function bootstrap() {}\n", "utf8");
+
+    const withCtxProvider = new MockProvider([
+      [
+        { type: "text_delta", delta: "ok" },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+    const withCtx = createTestHarness({ cwd, provider: withCtxProvider });
+    await withCtx.program.parseAsync(["node", "mo-agent", "-p", "hi"]);
+    const promptWithCtx = withCtxProvider.recordedRequests[0]?.systemPrompt ?? "";
+    expect(promptWithCtx).toContain("项目规范：禁止使用 console.log");
+    expect(promptWithCtx).toContain("src/main.ts: function bootstrap");
+
+    const noCtxProvider = new MockProvider([
+      [
+        { type: "text_delta", delta: "ok" },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+    const noCtx = createTestHarness({ cwd, provider: noCtxProvider });
+    await noCtx.program.parseAsync(["node", "mo-agent", "--no-context", "-p", "hi"]);
+    const promptNoCtx = noCtxProvider.recordedRequests[0]?.systemPrompt ?? "";
+    expect(promptNoCtx).not.toContain("项目规范：禁止使用 console.log");
+    expect(promptNoCtx).not.toContain("src/main.ts: function bootstrap");
+  });
 });

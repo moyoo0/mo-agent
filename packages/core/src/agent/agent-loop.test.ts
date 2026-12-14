@@ -387,4 +387,115 @@ describe("AgentSession", () => {
     await collectEvents(session.run("用新模型回复"));
     expect(provider.recordedRequests[2]?.model).toBe("glm-4.7");
   });
+
+  it("supports manual compact() with onCompact persistence hook", async () => {
+    const cwd = await makeTempDir();
+    const compactSnapshots: number[] = [];
+    const provider = new MockProvider([
+      [
+        { type: "text_delta", delta: "摘要：已完成前期分析" },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+
+    const initialMessages: ChatMessage[] = [
+      { role: "user", content: "q1" },
+      { role: "assistant", content: "a1" },
+      { role: "user", content: "q2" },
+      { role: "assistant", content: "a2" },
+      { role: "user", content: "q3" },
+      { role: "assistant", content: "a3" },
+    ];
+
+    const session = new AgentSession({
+      provider,
+      tools: createBuiltinToolRegistry(),
+      model: "glm-5",
+      cwd,
+      initialMessages,
+      onCompact: (msgs) => {
+        compactSnapshots.push(msgs.length);
+      },
+    });
+
+    const result = await session.compact();
+    expect(result.compacted).toBe(true);
+    expect(result.summary).toContain("已完成前期分析");
+    expect(compactSnapshots).toHaveLength(1);
+    expect(session.getMessages()[0]?.content).toContain("[会话历史压缩摘要]");
+  });
+
+  it("automatically triggers L1/L2 context compaction when context budget exceeds threshold", async () => {
+    const cwd = await makeTempDir();
+    const bulky = "data-line\n".repeat(300);
+    const provider = new MockProvider([
+      [
+        { type: "text_delta", delta: "基于压缩后的上下文继续回答。" },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+
+    const session = new AgentSession({
+      provider,
+      tools: createBuiltinToolRegistry(),
+      model: "glm-5",
+      cwd,
+      maxContextTokens: 800,
+      autoCompactThreshold: 0.7,
+      initialMessages: [
+        { role: "user", content: "读大文件" },
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [{ id: "c1", name: "read_file", argumentsJson: '{"path":"big.txt"}' }],
+        },
+        { role: "tool", toolCallId: "c1", toolName: "read_file", content: bulky },
+        { role: "assistant", content: "已读完第一段" },
+        { role: "user", content: "继续分析" },
+        { role: "assistant", content: "好的，请说" },
+        { role: "user", content: "整理结论" },
+        { role: "assistant", content: "收到" },
+      ],
+    });
+
+    expect(session.getContextBudget().shouldCompact).toBe(true);
+    const events = await collectEvents(session.run("给出最终答案"));
+    const compactEvents = events.filter(
+      (e): e is Extract<AgentEvent, { type: "context_compacted" }> =>
+        e.type === "context_compacted",
+    );
+    expect(compactEvents.length).toBeGreaterThanOrEqual(1);
+    expect(
+      (compactEvents[0]?.afterTokens ?? Infinity) < (compactEvents[0]?.beforeTokens ?? 0),
+    ).toBe(true);
+  });
+
+  it("replaces messages and resets observed token baseline via replaceMessages()", async () => {
+    const cwd = await makeTempDir();
+    const provider = new MockProvider([
+      [
+        { type: "text_delta", delta: "ok" },
+        { type: "usage", usage: { inputTokens: 900, outputTokens: 50 } },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+
+    const session = new AgentSession({
+      provider,
+      tools: createBuiltinToolRegistry(),
+      model: "glm-5",
+      cwd,
+      maxContextTokens: 1000,
+    });
+
+    await collectEvents(session.run("hi"));
+    expect(session.getContextBudget().usedTokens).toBeGreaterThanOrEqual(900);
+
+    session.replaceMessages([
+      { role: "user", content: "switched question" },
+      { role: "assistant", content: "switched answer" },
+    ]);
+    expect(session.getMessages()).toHaveLength(2);
+    expect(session.getContextBudget().usedTokens).toBeLessThan(200);
+  });
 });

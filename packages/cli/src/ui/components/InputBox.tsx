@@ -7,7 +7,9 @@ import { filterModelSuggestions, type ModelOption } from "../models.js";
 const SLASH_COMMANDS = [
   { cmd: "/help", desc: "查看可用命令与快捷键" },
   { cmd: "/cost", desc: "查看累计 Token 与估算费用" },
+  { cmd: "/sessions", desc: "浏览并热切换本地历史会话" },
   { cmd: "/model", desc: "打开模型选择列表，或指定 /model <名称>" },
+  { cmd: "/compact", desc: "压缩当前会话历史以释放上下文窗口" },
   { cmd: "/undo", desc: "回滚上一轮工作区文件修改" },
   { cmd: "/clear", desc: "清空当前会话上下文" },
   { cmd: "/exit", desc: "退出 mo-agent" },
@@ -170,7 +172,7 @@ export function InputBox({ isDisabled, workspaceFiles, modelOptions, onSubmit }:
         {isDisabled ? (
           <Text dimColor>处理中…（按 Ctrl+C 中断当前轮次）</Text>
         ) : value.length === 0 ? (
-          <Text dimColor>输入指令，支持 @file 补全或 /model /help 命令</Text>
+          <Text dimColor>输入指令，支持 @file 补全或 /sessions /model /help 命令</Text>
         ) : (
           <Text>
             {value}

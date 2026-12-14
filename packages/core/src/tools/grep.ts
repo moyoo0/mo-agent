@@ -1,21 +1,29 @@
 import { spawn } from "node:child_process";
+import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { AgentError } from "../shared/errors.js";
+import { type IgnoreMatcher, loadGitignoreMatcher } from "../shared/ignore.js";
 import { resolveSafePathReal, truncateOutput } from "./path-utils.js";
 import type { Tool } from "./tool.js";
 
 const DEFAULT_MAX_RESULTS = 100;
 const MAX_ALLOWED_RESULTS = 500;
 const MAX_OUTPUT_CHARS = 16_000;
-const IGNORED_DIRS = new Set([".git", "node_modules", "dist", "coverage"]);
+const MAX_RG_STDOUT_BYTES = 256 * 1024;
+
+export type GrepOutputMode = "content" | "files_with_matches";
 
 export const GrepInputSchema = z.object({
   pattern: z.string().min(1).describe("正则表达式搜索模式"),
   path: z.string().optional().describe("限定搜索的子目录或文件路径（默认当前工作区）"),
   glob: z.string().optional().describe("文件名过滤通配模式，例如 *.ts"),
   maxResults: z.number().int().positive().max(MAX_ALLOWED_RESULTS).optional(),
+  outputMode: z
+    .enum(["content", "files_with_matches"])
+    .optional()
+    .describe("输出模式：content（默认，返回匹配行）或 files_with_matches（仅返回匹配文件路径）"),
 });
 
 function globToRegex(glob: string): RegExp {
@@ -33,20 +41,18 @@ async function runRipgrep(
   pattern: string,
   glob: string | undefined,
   maxResults: number,
+  outputMode: GrepOutputMode,
   signal: AbortSignal,
 ): Promise<
   | { readonly available: true; readonly matches: string[]; readonly error?: string }
   | { readonly available: false }
 > {
   return new Promise((resolve, reject) => {
-    const args = [
-      "--line-number",
-      "--no-heading",
-      "--color",
-      "never",
-      "--max-count",
-      String(maxResults),
-    ];
+    const args =
+      outputMode === "files_with_matches"
+        ? ["--files-with-matches", "--color", "never"]
+        : ["--line-number", "--no-heading", "--color", "never", "--max-count", String(maxResults)];
+
     if (glob !== undefined && glob.length > 0) {
       args.push("--glob", glob);
     }
@@ -57,9 +63,12 @@ async function runRipgrep(
       stdio: ["ignore", "pipe", "pipe"],
     });
 
-    let stdout = "";
+    const stdoutChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let newlineCount = 0;
     let stderr = "";
     let settled = false;
+    let earlyStopped = false;
 
     const onAbort = () => {
       child.kill("SIGTERM");
@@ -67,7 +76,20 @@ async function runRipgrep(
     signal.addEventListener("abort", onAbort, { once: true });
 
     child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString("utf8");
+      if (earlyStopped) {
+        return;
+      }
+      stdoutChunks.push(chunk);
+      stdoutBytes += chunk.length;
+      for (const byte of chunk) {
+        if (byte === 10) {
+          newlineCount += 1;
+        }
+      }
+      if (stdoutBytes >= MAX_RG_STDOUT_BYTES || newlineCount >= maxResults * 2) {
+        earlyStopped = true;
+        child.kill("SIGTERM");
+      }
     });
     child.stderr.on("data", (chunk: Buffer) => {
       stderr += chunk.toString("utf8");
@@ -96,10 +118,11 @@ async function runRipgrep(
         reject(new AgentError("ABORTED", "grep execution aborted"));
         return;
       }
-      if (code === 2) {
+      if (!earlyStopped && code === 2) {
         resolve({ available: true, matches: [], error: stderr.trim() || "ripgrep 执行错误" });
         return;
       }
+      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
       const lines = stdout
         .split(/\r?\n/)
         .filter((line) => line.length > 0)
@@ -115,6 +138,8 @@ async function searchNodeFallback(
   regex: RegExp,
   globRegex: RegExp | undefined,
   maxResults: number,
+  outputMode: GrepOutputMode,
+  matcher: IgnoreMatcher,
   signal: AbortSignal,
 ): Promise<string[]> {
   const matches: string[] = [];
@@ -142,6 +167,10 @@ async function searchNodeFallback(
       const line = lines[i] ?? "";
       regex.lastIndex = 0;
       if (regex.test(line)) {
+        if (outputMode === "files_with_matches") {
+          matches.push(relPath);
+          return;
+        }
         matches.push(`${relPath}:${i + 1}: ${line}`);
         if (matches.length >= maxResults) {
           return;
@@ -164,18 +193,20 @@ async function searchNodeFallback(
       return;
     }
 
-    const entries = await fs.readdir(currentPath, { withFileTypes: true });
+    const entries = (await fs.readdir(currentPath, { withFileTypes: true })) as Dirent[];
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (matches.length >= maxResults) {
         return;
       }
-      if (entry.isDirectory()) {
-        if (!IGNORED_DIRS.has(entry.name)) {
-          await walk(path.join(currentPath, entry.name));
-        }
-      } else if (entry.isFile()) {
-        await walk(path.join(currentPath, entry.name));
+      const childAbs = path.join(currentPath, entry.name);
+      const relPosix = path.relative(cwd, childAbs).split(path.sep).join("/");
+      const isDir = entry.isDirectory();
+      if (matcher.isIgnored(relPosix, isDir)) {
+        continue;
+      }
+      if (isDir || entry.isFile()) {
+        await walk(childAbs);
       }
     }
   }
@@ -184,10 +215,11 @@ async function searchNodeFallback(
   return matches;
 }
 
-/** 在工作区内按正则检索文本内容，优先调用 `rg`，缺失时自动降级为纯 Node 遍历搜索。 */
+/** 在工作区内按正则检索文本内容，优先调用 `rg`（支持早停与字节封顶），缺失时自动降级为遵循 `.gitignore` 的纯 Node 遍历搜索。 */
 export const grepTool: Tool<typeof GrepInputSchema> = {
   name: "grep",
-  description: "使用正则表达式检索工作区文件内容，返回 `文件路径:行号: 内容` 格式匹配结果。",
+  description:
+    "使用正则表达式检索工作区文件内容（自动遵守 .gitignore），支持返回匹配行（content）或仅返回匹配文件路径（files_with_matches）。",
   permissionLevel: "read",
   inputSchema: GrepInputSchema,
   async execute(input, ctx) {
@@ -226,15 +258,18 @@ export const grepTool: Tool<typeof GrepInputSchema> = {
       };
     }
 
+    const realCwd = await fs.realpath(path.resolve(ctx.cwd)).catch(() => path.resolve(ctx.cwd));
     const maxResults = input.maxResults ?? DEFAULT_MAX_RESULTS;
-    const relTarget = path.relative(ctx.cwd, resolved.absolutePath) || ".";
+    const outputMode: GrepOutputMode = input.outputMode ?? "content";
+    const relTarget = path.relative(realCwd, resolved.absolutePath) || ".";
 
     const rgResult = await runRipgrep(
-      ctx.cwd,
+      realCwd,
       relTarget,
       input.pattern,
       input.glob,
       maxResults,
+      outputMode,
       ctx.signal,
     );
 
@@ -252,14 +287,17 @@ export const grepTool: Tool<typeof GrepInputSchema> = {
       matches = rgResult.matches;
     } else {
       backend = "node-fallback";
+      const matcher = await loadGitignoreMatcher(realCwd);
       const globRegex =
         input.glob !== undefined && input.glob.length > 0 ? globToRegex(input.glob) : undefined;
       matches = await searchNodeFallback(
-        ctx.cwd,
+        realCwd,
         resolved.absolutePath,
         compiledRegex,
         globRegex,
         maxResults,
+        outputMode,
+        matcher,
         ctx.signal,
       );
     }
@@ -268,14 +306,14 @@ export const grepTool: Tool<typeof GrepInputSchema> = {
       return {
         ok: true,
         output: "未找到匹配内容",
-        metadata: { count: 0, backend },
+        metadata: { count: 0, backend, outputMode },
       };
     }
 
     return {
       ok: true,
       output: truncateOutput(matches.join("\n"), MAX_OUTPUT_CHARS),
-      metadata: { count: matches.length, backend },
+      metadata: { count: matches.length, backend, outputMode },
     };
   },
 };

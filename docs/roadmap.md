@@ -36,14 +36,14 @@
   - 可折叠工具执行状态卡片、`/cost`、`/undo`、`/clear`、`/model` 与 `@file` 路径自动补全
 - **验收标准（DoD）**：交互界面流畅无闪烁，同时 `-p --json` Headless 模式保持 100% 兼容。
 
-## M4：Context Engineering（上下文工程）
+## M4：Context Engineering（已完成）
 
 - **交付物**：
-  - Token 计数与预算管理器
-  - 历史工具输出折叠与自动 `/compact` 摘要压缩
-  - 启动自动注入项目级 `AGENTS.md` 与 `git status`
-  - 基于 `tree-sitter` 的 AST 级 Repo Map 索引
-- **验收标准（DoD）**：超过 50 轮的长对话不超出上下文窗口且跨文件符号定位准确率不退化。
+  - CJK 感知 + 真实 Usage 校准的 Token 预算管理器与顶部状态栏 `Ctx:XX%` 占用监控
+  - 缓存友好型两级压缩：L1 零成本历史工具输出折叠 + L2 自动/`/compact` 摘要压缩与 JSONL `compact` 快照持久化
+  - 启动自动注入项目级 `AGENTS.md`/`CLAUDE.md` 与 `git` 仓库状态（支持 `--no-context` 关闭）
+  - 零原生依赖多语言轻量 Repo Map（TS/JS/Python/Go/Java/Rust），以及升级 `.gitignore` 感知、`files_with_matches` 与早停保护的 `grep` 工具
+- **验收标准（DoD）**：达预算阈值自动无缝压缩并维持 `--resume` 一致性，全局工作区定位支持 Repo Map + `grep` 协同。
 
 ## M5：生态扩展、评测与开源发布
 

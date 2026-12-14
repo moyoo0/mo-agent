@@ -1,3 +1,13 @@
+import {
+  type CompactConversationResult,
+  compactConversation,
+  pruneOldToolOutputs,
+} from "../context/compactor.js";
+import {
+  type ContextBudgetStatus,
+  DEFAULT_AUTO_COMPACT_THRESHOLD,
+  evaluateContextBudget,
+} from "../context/token-budget.js";
 import type { ChatMessage, LLMProvider, ToolCall } from "../providers/provider.js";
 import {
   type ApprovalHandler,
@@ -27,6 +37,10 @@ export interface AgentSessionOptions {
   readonly approvalHandler?: ApprovalHandler;
   readonly checkpointManager?: CheckpointManager;
   readonly onMessage?: (message: ChatMessage) => Promise<void> | void;
+  readonly onCompact?: (messages: readonly ChatMessage[]) => Promise<void> | void;
+  readonly autoCompact?: boolean;
+  readonly autoCompactThreshold?: number;
+  readonly maxContextTokens?: number;
 }
 
 export interface AgentRunOptions {
@@ -158,6 +172,14 @@ export class AgentSession {
   private readonly approvalHandler: ApprovalHandler | undefined;
   private readonly checkpointManager: CheckpointManager | undefined;
   private readonly onMessage: ((message: ChatMessage) => Promise<void> | void) | undefined;
+  private readonly onCompact:
+    | ((messages: readonly ChatMessage[]) => Promise<void> | void)
+    | undefined;
+  private readonly autoCompact: boolean;
+  private readonly autoCompactThreshold: number;
+  private readonly maxContextTokens: number | undefined;
+  private observedContextTokens: number | undefined;
+  private observedMessageCount: number | undefined;
   private messages: ChatMessage[];
 
   constructor(options: AgentSessionOptions) {
@@ -172,6 +194,10 @@ export class AgentSession {
     this.approvalHandler = options.approvalHandler;
     this.checkpointManager = options.checkpointManager;
     this.onMessage = options.onMessage;
+    this.onCompact = options.onCompact;
+    this.autoCompact = options.autoCompact ?? true;
+    this.autoCompactThreshold = options.autoCompactThreshold ?? DEFAULT_AUTO_COMPACT_THRESHOLD;
+    this.maxContextTokens = options.maxContextTokens;
     this.messages = options.initialMessages !== undefined ? [...options.initialMessages] : [];
   }
 
@@ -193,6 +219,94 @@ export class AgentSession {
 
   clear(): void {
     this.messages = [];
+    this.observedContextTokens = undefined;
+    this.observedMessageCount = undefined;
+  }
+
+  /**
+   * 以指定历史消息列表替换当前会话上下文（用于交互式 `/sessions` 切换），并重置观测 Token 基线。
+   */
+  replaceMessages(messages: readonly ChatMessage[]): void {
+    this.messages = [...messages];
+    this.observedContextTokens = undefined;
+    this.observedMessageCount = undefined;
+  }
+
+  /**
+   * 评估当前会话的上下文窗口占用与压缩建议状态。
+   */
+  getContextBudget(): ContextBudgetStatus {
+    return evaluateContextBudget({
+      model: this.model,
+      messages: this.messages,
+      systemPrompt: this.systemPrompt,
+      threshold: this.autoCompactThreshold,
+      ...(this.observedContextTokens !== undefined
+        ? { observedTokens: this.observedContextTokens }
+        : {}),
+      ...(this.observedMessageCount !== undefined
+        ? { observedMessageCount: this.observedMessageCount }
+        : {}),
+      ...(this.maxContextTokens !== undefined ? { maxTokensOverride: this.maxContextTokens } : {}),
+    });
+  }
+
+  /**
+   * 手动触发 L2 会话摘要压缩，若消息数过少则返回 `compacted: false`。
+   */
+  async compact(
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<CompactConversationResult> {
+    const result = await compactConversation({
+      provider: this.provider,
+      model: this.model,
+      messages: this.messages,
+      systemPrompt: this.systemPrompt,
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
+    });
+    if (result.compacted) {
+      this.messages = result.messages;
+      this.observedContextTokens = undefined;
+      this.observedMessageCount = undefined;
+      await this.onCompact?.(this.messages);
+    }
+    return result;
+  }
+
+  private async runAutoCompaction(signal: AbortSignal): Promise<AgentEvent[]> {
+    if (!this.autoCompact || this.messages.length < 6 || !this.getContextBudget().shouldCompact) {
+      return [];
+    }
+
+    const events: AgentEvent[] = [];
+    const beforeL1 = this.getContextBudget().usedTokens;
+    const l1 = pruneOldToolOutputs(this.messages);
+    if (l1.prunedCount > 0) {
+      this.messages = l1.messages;
+      this.observedContextTokens = undefined;
+      this.observedMessageCount = undefined;
+      await this.onCompact?.(this.messages);
+      const afterL1 = this.getContextBudget().usedTokens;
+      events.push({
+        type: "context_compacted",
+        beforeTokens: beforeL1,
+        afterTokens: afterL1,
+      });
+    }
+
+    const budgetAfterL1 = this.getContextBudget();
+    if (budgetAfterL1.usageRatio >= this.autoCompactThreshold * 0.85) {
+      const l2 = await this.compact({ signal });
+      if (l2.compacted) {
+        events.push({
+          type: "context_compacted",
+          beforeTokens: l2.beforeTokens,
+          afterTokens: l2.afterTokens,
+        });
+      }
+    }
+
+    return events;
   }
 
   private async appendMessage(msg: ChatMessage): Promise<void> {
@@ -307,6 +421,11 @@ export class AgentSession {
 
         yield { type: "turn_start", turn };
 
+        const compactEvents = await this.runAutoCompaction(signal);
+        for (const compactEvt of compactEvents) {
+          yield compactEvt;
+        }
+
         let textBuffer = "";
         let reasoningBuffer = "";
         let turnUsage: TokenUsage | undefined;
@@ -365,6 +484,11 @@ export class AgentSession {
           assistantMessage.toolCalls = toolCalls;
         }
         await this.appendMessage(assistantMessage);
+        if (turnUsage !== undefined) {
+          this.observedContextTokens =
+            turnUsage.inputTokens + (turnUsage.cachedInputTokens ?? 0) + turnUsage.outputTokens;
+          this.observedMessageCount = this.messages.length;
+        }
 
         if (toolCalls.length === 0) {
           yield makeTurnEndEvent(turn, "end_turn", turnUsage);
