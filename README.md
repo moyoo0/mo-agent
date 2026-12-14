@@ -67,7 +67,7 @@ mo-agent -p "检查当前项目结构并总结"
 # 使用 DeepSeek Reasoner 模型并输出 NDJSON 事件流
 mo-agent -m deepseek-reasoner -p "查找 TODO 注释" --json
 
-# 进入 Ink 现代 TUI 终端对话（支持 @file 补全、Diff 审批预览、Ctx 占用监控、/compact、/cost、/model、/undo、/clear）
+# 进入 Ink 现代 TUI 终端对话（支持 @file 补全、Diff 审批预览、Ctx 占用监控、/sessions、/compact、/cost、/model、/undo、/clear）
 mo-agent
 
 # 强制使用纯文本 REPL（兼容旧终端或管道环境）

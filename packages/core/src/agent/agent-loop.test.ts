@@ -469,4 +469,33 @@ describe("AgentSession", () => {
       (compactEvents[0]?.afterTokens ?? Infinity) < (compactEvents[0]?.beforeTokens ?? 0),
     ).toBe(true);
   });
+
+  it("replaces messages and resets observed token baseline via replaceMessages()", async () => {
+    const cwd = await makeTempDir();
+    const provider = new MockProvider([
+      [
+        { type: "text_delta", delta: "ok" },
+        { type: "usage", usage: { inputTokens: 900, outputTokens: 50 } },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+
+    const session = new AgentSession({
+      provider,
+      tools: createBuiltinToolRegistry(),
+      model: "glm-5",
+      cwd,
+      maxContextTokens: 1000,
+    });
+
+    await collectEvents(session.run("hi"));
+    expect(session.getContextBudget().usedTokens).toBeGreaterThanOrEqual(900);
+
+    session.replaceMessages([
+      { role: "user", content: "switched question" },
+      { role: "assistant", content: "switched answer" },
+    ]);
+    expect(session.getMessages()).toHaveLength(2);
+    expect(session.getContextBudget().usedTokens).toBeLessThan(200);
+  });
 });

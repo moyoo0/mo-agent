@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { DiffView } from "./components/DiffView.js";
 import { HeaderBar } from "./components/HeaderBar.js";
 import { ModelPicker } from "./components/ModelPicker.js";
+import { SessionPicker } from "./components/SessionPicker.js";
 import { ToolCard } from "./components/ToolCard.js";
 import { EMPTY_USAGE } from "./cost.js";
 import { getRecommendedModels } from "./models.js";
@@ -111,5 +112,54 @@ describe("Ink UI components", () => {
     expect(out).toContain("(当前)");
     expect(out).toContain("glm-4.7");
     expect(out).toContain("[Enter] 确认切换");
+  });
+
+  it("renders SessionPicker with current marker, preview, and empty state", () => {
+    const out = renderToText(
+      <SessionPicker
+        sessions={[
+          {
+            sessionId: "20261214-140000-aa11bb",
+            cwd: "/tmp/proj",
+            model: "glm-5",
+            provider: "anthropic",
+            createdAt: "2026-12-14T06:00:00.000Z",
+            updatedAt: "2026-12-14T06:10:00.000Z",
+            messageCount: 6,
+            preview: "排查认证拦截问题",
+          },
+          {
+            sessionId: "20261213-120000-cc22dd",
+            cwd: "/tmp/proj",
+            model: "deepseek-chat",
+            provider: "openai-compatible",
+            createdAt: "2026-12-13T04:00:00.000Z",
+            updatedAt: "2026-12-13T04:05:00.000Z",
+            messageCount: 2,
+            preview: "总结仓库结构",
+          },
+        ]}
+        currentSessionId="20261214-140000-aa11bb"
+        onSelect={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+
+    expect(out).toContain("选择要切换的历史会话");
+    expect(out).toContain("20261214-140000-aa11bb");
+    expect(out).toContain("(当前)");
+    expect(out).toContain("6条");
+    expect(out).toContain("排查认证拦截问题");
+    expect(out).toContain("[Enter] 确认切换");
+
+    const emptyOut = renderToText(
+      <SessionPicker
+        sessions={[]}
+        currentSessionId="20261214-140000-aa11bb"
+        onSelect={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    expect(emptyOut).toContain("暂无已保存的历史会话");
   });
 });

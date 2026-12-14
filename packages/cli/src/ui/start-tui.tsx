@@ -1,5 +1,6 @@
 import type { AgentSession, CheckpointManager } from "@mo-agent/core";
 import { render } from "ink";
+import type { SessionSwitcher } from "../commands/session-switcher.js";
 import { App } from "./App.js";
 
 export interface StartTuiOptions {
@@ -11,6 +12,7 @@ export interface StartTuiOptions {
   readonly cwd: string;
   readonly checkpointManager: CheckpointManager;
   readonly autoApprove: boolean;
+  readonly sessionSwitcher?: SessionSwitcher;
   readonly resumedMessageCount?: number;
   readonly onClear?: () => Promise<void> | void;
 }
@@ -29,6 +31,9 @@ export async function startTui(options: StartTuiOptions): Promise<void> {
       cwd={options.cwd}
       checkpointManager={options.checkpointManager}
       autoApprove={options.autoApprove}
+      {...(options.sessionSwitcher !== undefined
+        ? { sessionSwitcher: options.sessionSwitcher }
+        : {})}
       {...(options.resumedMessageCount !== undefined
         ? { resumedMessageCount: options.resumedMessageCount }
         : {})}

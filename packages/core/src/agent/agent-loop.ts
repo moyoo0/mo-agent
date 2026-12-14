@@ -224,6 +224,15 @@ export class AgentSession {
   }
 
   /**
+   * 以指定历史消息列表替换当前会话上下文（用于交互式 `/sessions` 切换），并重置观测 Token 基线。
+   */
+  replaceMessages(messages: readonly ChatMessage[]): void {
+    this.messages = [...messages];
+    this.observedContextTokens = undefined;
+    this.observedMessageCount = undefined;
+  }
+
+  /**
    * 评估当前会话的上下文窗口占用与压缩建议状态。
    */
   getContextBudget(): ContextBudgetStatus {

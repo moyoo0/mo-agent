@@ -5,14 +5,17 @@ import type {
   ApprovalHandler,
   ApprovalRequest,
   CheckpointManager,
+  SessionSummary,
 } from "@mo-agent/core";
 import { Box, Static, Text, useApp, useInput } from "ink";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SessionSwitcher } from "../commands/session-switcher.js";
 import { GLYPHS, THEME } from "../theme/tokens.js";
 import { ApprovalBox } from "./components/ApprovalBox.js";
 import { HeaderBar } from "./components/HeaderBar.js";
 import { InputBox } from "./components/InputBox.js";
 import { ModelPicker } from "./components/ModelPicker.js";
+import { buildSessionPreviewEntries, SessionPicker } from "./components/SessionPicker.js";
 import { ToolCard, type ToolCardItem } from "./components/ToolCard.js";
 import { addUsage, type CumulativeUsage, EMPTY_USAGE, formatCostReport } from "./cost.js";
 import { computeEditDiffPreview, type DiffLine } from "./diff-preview.js";
@@ -43,6 +46,7 @@ export interface AppProps {
   readonly cwd: string;
   readonly checkpointManager: CheckpointManager;
   readonly autoApprove: boolean;
+  readonly sessionSwitcher?: SessionSwitcher;
   readonly resumedMessageCount?: number;
   readonly onClear?: () => Promise<void> | void;
 }
@@ -74,6 +78,7 @@ export function App({
   cwd,
   checkpointManager,
   autoApprove,
+  sessionSwitcher,
   resumedMessageCount,
   onClear,
 }: AppProps) {
@@ -86,6 +91,7 @@ export function App({
   }, []);
 
   const [model, setModel] = useState(initialModel);
+  const [activeSessionId, setActiveSessionId] = useState(sessionId);
   const [usage, setUsage] = useState<CumulativeUsage>(EMPTY_USAGE);
   const [contextRatio, setContextRatio] = useState(() => session.getContextBudget().usageRatio);
   const [clearEpoch, setClearEpoch] = useState(0);
@@ -97,7 +103,7 @@ export function App({
         text:
           resumedMessageCount !== undefined && resumedMessageCount > 0
             ? `已恢复会话 ${sessionId}（历史消息 ${resumedMessageCount} 条）。输入 /help 查看命令。`
-            : "终端交互已就绪。支持 @file 补全、Diff 审批预览、上下文自动压缩、/compact、/model 与 /undo。",
+            : "终端交互已就绪。支持 @file 补全、Diff 审批预览、上下文自动压缩、/sessions、/compact、/model 与 /undo。",
       },
     ];
     return init;
@@ -109,6 +115,9 @@ export function App({
   const [liveTools, setLiveTools] = useState<ToolCardItem[]>([]);
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | undefined>();
   const [showModelPicker, setShowModelPicker] = useState(false);
+  const [sessionPickerItems, setSessionPickerItems] = useState<
+    readonly SessionSummary[] | undefined
+  >();
   const [workspaceFiles, setWorkspaceFiles] = useState<readonly string[]>([]);
 
   const modelOptions = useMemo(
@@ -138,6 +147,10 @@ export function App({
         setShowModelPicker(false);
         return;
       }
+      if (sessionPickerItems !== undefined) {
+        setSessionPickerItems(undefined);
+        return;
+      }
       if (isBusy) {
         abortControllerRef.current?.abort();
         if (pendingApprovalRef.current !== undefined) {
@@ -154,6 +167,37 @@ export function App({
   const pushEntry = useCallback((entry: TimelineEntry) => {
     setEntries((prev) => [...prev, entry]);
   }, []);
+
+  const performSessionSwitch = useCallback(
+    async (targetId: string) => {
+      if (sessionSwitcher === undefined) {
+        pushEntry({ id: nextId("sys"), kind: "system", text: "当前运行模式未启用会话切换。" });
+        return;
+      }
+      if (targetId === activeSessionId) {
+        setSessionPickerItems(undefined);
+        pushEntry({ id: nextId("sys"), kind: "system", text: `当前已处于会话 ${targetId}。` });
+        return;
+      }
+      try {
+        const loaded = await sessionSwitcher.switchSession(targetId);
+        setSessionPickerItems(undefined);
+        setActiveSessionId(loaded.meta.sessionId);
+        setUsage(EMPTY_USAGE);
+        setClearEpoch((prev) => prev + 1);
+        setEntries(buildSessionPreviewEntries(loaded, nextId));
+        refreshContextRatio();
+      } catch (error) {
+        setSessionPickerItems(undefined);
+        pushEntry({
+          id: nextId("err"),
+          kind: "error",
+          text: `切换会话失败: ${error instanceof Error ? error.message : String(error)}`,
+        });
+      }
+    },
+    [activeSessionId, nextId, pushEntry, refreshContextRatio, sessionSwitcher],
+  );
 
   const handleSlashCommand = useCallback(
     async (cmdLine: string) => {
@@ -173,6 +217,7 @@ export function App({
             "可用命令：",
             "  /help          查看命令说明",
             "  /cost          查看本会话累计 Token 与估算费用",
+            "  /sessions [id] 浏览或热切换本地历史会话（别名 /resume）",
             "  /model [name]  查看或热切换当前模型",
             "  /compact       手动压缩较早会话历史以释放上下文窗口",
             "  /undo          回滚上一轮对工作区文件的改动",
@@ -185,6 +230,20 @@ export function App({
 
       if (cmd === "/cost") {
         pushEntry({ id: nextId("sys"), kind: "system", text: formatCostReport(usage, model) });
+        return;
+      }
+
+      if (cmd === "/sessions" || cmd === "/resume") {
+        if (sessionSwitcher === undefined) {
+          pushEntry({ id: nextId("sys"), kind: "system", text: "当前运行模式未启用会话切换。" });
+          return;
+        }
+        if (arg.length > 0) {
+          await performSessionSwitch(arg);
+          return;
+        }
+        const list = await sessionSwitcher.listSessions(12);
+        setSessionPickerItems(list);
         return;
       }
 
@@ -274,10 +333,12 @@ export function App({
       model,
       nextId,
       onClear,
+      performSessionSwitch,
       pushEntry,
       refreshContextRatio,
       refreshFiles,
       session,
+      sessionSwitcher,
       usage,
     ],
   );
@@ -469,7 +530,7 @@ export function App({
     <Box flexDirection="column">
       <HeaderBar
         model={model}
-        sessionId={sessionId}
+        sessionId={activeSessionId}
         cwd={cwd}
         usage={usage}
         autoApprove={autoApprove}
@@ -552,8 +613,26 @@ export function App({
         />
       )}
 
+      {sessionPickerItems !== undefined && (
+        <SessionPicker
+          sessions={sessionPickerItems}
+          currentSessionId={activeSessionId}
+          onSelect={(chosenId) => {
+            void performSessionSwitch(chosenId);
+          }}
+          onCancel={() => {
+            setSessionPickerItems(undefined);
+          }}
+        />
+      )}
+
       <InputBox
-        isDisabled={isBusy || pendingApproval !== undefined || showModelPicker}
+        isDisabled={
+          isBusy ||
+          pendingApproval !== undefined ||
+          showModelPicker ||
+          sessionPickerItems !== undefined
+        }
         workspaceFiles={workspaceFiles}
         modelOptions={modelOptions}
         onSubmit={(val) => {

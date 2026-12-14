@@ -28,6 +28,7 @@ import { Command } from "commander";
 import { startTui } from "../ui/start-tui.js";
 import { startRepl } from "./repl.js";
 import { runAgentTurn } from "./runner.js";
+import type { SessionSwitcher } from "./session-switcher.js";
 
 export const CLI_VERSION = "0.0.1";
 
@@ -357,6 +358,27 @@ export function createProgram(io: CliIO = {}): Command {
         }
       : {};
 
+    const sessionSwitcher: SessionSwitcher = {
+      listSessions: (limit = 15) => store.list(limit),
+      switchSession: async (targetSessionId: string) => {
+        let resolvedId = targetSessionId.trim();
+        if (resolvedId === "latest") {
+          const recent = await store.list(1);
+          const latest = recent[0];
+          if (latest === undefined) {
+            throw new AgentError("CONFIG_INVALID", "未找到可恢复的历史会话");
+          }
+          resolvedId = latest.sessionId;
+        }
+        const loaded = await store.load(resolvedId);
+        sessionId = loaded.meta.sessionId;
+        sessionCreated = true;
+        session.replaceMessages(loaded.messages);
+        checkpointManager.clear();
+        return loaded;
+      },
+    };
+
     if (opts.plain !== true && interactiveTty) {
       await startTui({
         session,
@@ -367,6 +389,7 @@ export function createProgram(io: CliIO = {}): Command {
         cwd,
         checkpointManager,
         autoApprove: opts.yes === true,
+        sessionSwitcher,
         ...(initialMessages !== undefined ? { resumedMessageCount: initialMessages.length } : {}),
         ...clearHandler,
       });
@@ -381,6 +404,7 @@ export function createProgram(io: CliIO = {}): Command {
       model: cfg.model,
       cwd,
       checkpointManager,
+      sessionSwitcher,
       ...(initialMessages !== undefined ? { resumedMessageCount: initialMessages.length } : {}),
       ...clearHandler,
       writeOut,

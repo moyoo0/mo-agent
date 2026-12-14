@@ -10,6 +10,7 @@ import type {
 import { addUsage, type CumulativeUsage, EMPTY_USAGE, formatCostReport } from "../ui/cost.js";
 import { getRecommendedModels } from "../ui/models.js";
 import { runAgentTurn } from "./runner.js";
+import type { SessionSwitcher } from "./session-switcher.js";
 
 export interface StartReplOptions {
   readonly session: AgentSession;
@@ -19,6 +20,7 @@ export interface StartReplOptions {
   readonly model: string;
   readonly cwd: string;
   readonly checkpointManager: CheckpointManager;
+  readonly sessionSwitcher?: SessionSwitcher;
   readonly resumedMessageCount?: number;
   readonly onClear?: () => Promise<void> | void;
   readonly writeOut: (line: string) => void;
@@ -53,6 +55,7 @@ export async function startRepl(options: StartReplOptions): Promise<void> {
 
   let activeTurnController: AbortController | undefined;
   let cumulativeUsage: CumulativeUsage = EMPTY_USAGE;
+  let currentSessionId = options.sessionId;
 
   const onSigint = () => {
     if (activeTurnController !== undefined) {
@@ -82,7 +85,7 @@ export async function startRepl(options: StartReplOptions): Promise<void> {
     options.writeOut(`已从历史记录恢复 ${options.resumedMessageCount} 条消息。`);
   }
   options.writeOut(
-    "输入 `/help` 查看命令，`/undo` 回滚文件改动，`/clear` 清空历史，`/exit` 退出。",
+    "输入 `/help` 查看命令，`/sessions` 切换历史会话，`/undo` 回滚文件改动，`/clear` 清空历史，`/exit` 退出。",
   );
 
   try {
@@ -108,6 +111,7 @@ export async function startRepl(options: StartReplOptions): Promise<void> {
         options.writeOut("可用内置命令:");
         options.writeOut("  /help          查看帮助");
         options.writeOut("  /cost          查看本会话累计 Token 与估算费用");
+        options.writeOut("  /sessions [id] 浏览或热切换本地历史会话（别名 /resume）");
         options.writeOut("  /model [name]  查看或热切换当前模型");
         options.writeOut("  /compact       手动压缩较早会话上下文");
         options.writeOut("  /undo          回滚上一轮对工作区文件的修改或创建");
@@ -118,6 +122,69 @@ export async function startRepl(options: StartReplOptions): Promise<void> {
 
       if (trimmed === "/cost") {
         options.writeOut(formatCostReport(cumulativeUsage, options.session.getModel()));
+        continue;
+      }
+
+      if (
+        trimmed === "/sessions" ||
+        trimmed.startsWith("/sessions ") ||
+        trimmed === "/resume" ||
+        trimmed.startsWith("/resume ")
+      ) {
+        if (options.sessionSwitcher === undefined) {
+          options.writeOut("当前运行模式未启用会话切换。");
+          continue;
+        }
+        const arg = trimmed.replace(/^\/(sessions|resume)\s*/, "").trim();
+        let targetId = arg;
+        if (targetId.length === 0) {
+          const list = await options.sessionSwitcher.listSessions(15);
+          if (list.length === 0) {
+            options.writeOut("暂无已保存的历史会话。");
+            continue;
+          }
+          options.writeOut("最近历史会话列表：");
+          list.forEach((item, idx) => {
+            const mark = item.sessionId === currentSessionId ? " (当前)" : "";
+            options.writeOut(
+              `  [${idx + 1}] ${item.sessionId}${mark}  [${item.model}]  ${item.messageCount}条  "${item.preview}"`,
+            );
+          });
+          try {
+            const picked = (await rl.question("输入编号或会话 ID (直接回车取消): ")).trim();
+            if (picked.length === 0) {
+              continue;
+            }
+            const num = Number(picked);
+            targetId =
+              Number.isInteger(num) && num >= 1 && num <= list.length
+                ? (list[num - 1]?.sessionId ?? picked)
+                : picked;
+          } catch {
+            continue;
+          }
+        }
+        try {
+          const loaded = await options.sessionSwitcher.switchSession(targetId);
+          currentSessionId = loaded.meta.sessionId;
+          cumulativeUsage = EMPTY_USAGE;
+          options.writeOut(
+            `已切换至会话 ${currentSessionId}（共恢复 ${loaded.messages.length} 条历史消息）。`,
+          );
+          const lastText = [...loaded.messages]
+            .reverse()
+            .find(
+              (m) => (m.role === "user" || m.role === "assistant") && m.content.trim().length > 0,
+            );
+          if (lastText !== undefined) {
+            const snippet = lastText.content.replace(/\s+/g, " ").trim().slice(0, 100);
+            options.writeOut(`  最近一条[${lastText.role}]: ${snippet}`);
+          }
+        } catch (error) {
+          options.writeOut(
+            `切换会话失败: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
         continue;
       }
 
